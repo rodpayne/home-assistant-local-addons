@@ -1,2 +1,15 @@
 # home-assistant-local-addons
-Home Assistant Local Add-ons that I am using.
+Repository for Home Assistant Local Add-ons that I am using.
+
+# Doorbell Camera Preprocessor 
+A Home Assistant add-on that preprocesses RTSP doorbell camera streams using FFmpeg and MediaMTX, providing a stable, low-latency, HA-friendly output for Frigate, go2rtc, and other consumers.
+
+![Camera Before and After](doorbell_camera_preprocessor/docs/camerabeforeandafter.png)
+
+[Details](doorbell_camera_preprocessor/README.md)
+
+# Exterior Brightness Sensor
+
+A lightweight Home Assistant add‑on that measures outdoor brightness by sampling a single frame per interval from an RTSP camera stream, analyzing it with `ffmpeg` + `numpy`, and publishing the brightness percentage to MQTT.
+
+[Details](exterior_brightness_sensor/README.md)

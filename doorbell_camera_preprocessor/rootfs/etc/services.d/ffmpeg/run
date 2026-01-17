@@ -1,0 +1,62 @@
+#!/usr/bin/with-contenv bash
+set -e
+set -o pipefail
+
+API_PORT="${API_PORT:-9997}"
+
+CONFIG_PATH=/data/options.json
+
+RTSP_PORT=$(jq -r '.camera.rtsp_port' "$CONFIG_PATH")
+CAMERA_URL=$(jq -r '.camera.camera_url' "$CONFIG_PATH")
+ADJ=$(jq -r '.camera.adjusted_path' "$CONFIG_PATH")
+
+CROP_W=$(jq -r '.crop.crop_width' "$CONFIG_PATH")
+CROP_H=$(jq -r '.crop.crop_height' "$CONFIG_PATH")
+CROP_X=$(jq -r '.crop.crop_x' "$CONFIG_PATH")
+CROP_Y_EXPR=$(jq -r '.crop.crop_y_expr' "$CONFIG_PATH")
+
+LENS_ENABLE=$(jq -r '.lens_correction.enable_lens_correction' "$CONFIG_PATH")
+LENS_CX=$(jq -r '.lens_correction.lens_cx' "$CONFIG_PATH")
+LENS_CY=$(jq -r '.lens_correction.lens_cy' "$CONFIG_PATH")
+LENS_K1=$(jq -r '.lens_correction.lens_k1' "$CONFIG_PATH")
+LENS_K2=$(jq -r '.lens_correction.lens_k2' "$CONFIG_PATH")
+
+TIMESTAMP_ENABLE=$(jq -r '.timestamp.enable_timestamp' "$CONFIG_PATH")
+
+FILTERS=""
+[ "$LENS_ENABLE" = "true" ] && FILTERS="lenscorrection=cx=$LENS_CX:cy=$LENS_CY:k1=$LENS_K1:k2=$LENS_K2,"
+FILTERS="${FILTERS}crop=$CROP_W:$CROP_H:$CROP_X:$CROP_Y_EXPR,scale=1920:-1"
+[ "$ENABLE_TS" = "true" ] && FILTERS="${FILTERS},drawtext=text=%{localtime\\:%Y-%m-%d\\ %H\\\\:%M\\\\:%S}:fontcolor=white:fontsize=36:box=1:boxcolor=0x000000AA:x=w-tw-20:y=h-th-20"
+
+echo "--------------------------------------------------------"
+echo "[ffmpeg run] filter chain: $FILTERS"
+echo "--------------------------------------------------------"
+
+echo "[ffmpeg run] checking camera $CAMERA_URL..."
+until ffprobe -rtsp_transport tcp  -rw_timeout 5000000 \
+-v error -i "$CAMERA_URL" >/dev/null 2>&1; do
+  echo "[ffmpeg run] camera unreachable, retrying..."
+  sleep 1
+done
+echo "[ffmpeg run] camera is ready"
+
+echo "[ffmpeg run] waiting for MediaMTX API..."
+until curl -fsS "http://127.0.0.1:${API_PORT}/v3/paths/list" >/dev/null 2>&1; do
+  echo "[ffmpeg run] MediaMTX API not ready, retrying..."
+  sleep 0.5
+done
+echo "[ffmpeg run] MediaMTX is ready."
+
+echo "[ffmpeg run] starting encoder..."
+exec ffmpeg -hide_banner -rtsp_transport tcp \
+ -i "$CAMERA_URL" \
+  -an \
+  -threads 2 \
+  -vf "$FILTERS" \
+  -vcodec libx264 -preset veryfast -tune zerolatency -pix_fmt yuv420p \
+  -crf 18 \
+  -b:v 3500k -maxrate 3500k -bufsize 7000k \
+  -profile:v high -level 4.2 \
+  -g 30 -keyint_min 30 -sc_threshold 0 \
+  -muxdelay 0 \
+  -f mpegts "srt://127.0.0.1:8890?mode=caller&streamid=publish:$ADJ"

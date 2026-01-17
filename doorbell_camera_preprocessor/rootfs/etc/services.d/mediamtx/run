@@ -1,0 +1,22 @@
+#!/usr/bin/with-contenv bash
+set -e
+set -o pipefail
+
+# Ensure config exists
+[ -f /etc/mediamtx.yml ] || {
+  echo "[mediamtx run] ERROR: /etc/mediamtx.yml not found"
+  exit 1
+}
+
+###############################################
+# Start MediaMTX
+###############################################
+
+# Prefer /usr/local/bin if present
+if [ -x /usr/local/bin/mediamtx ]; then
+  echo "[mediamtx run] starting using /usr/local/bin/mediamtx"
+  exec /usr/local/bin/mediamtx /etc/mediamtx.yml
+else
+  echo "[mediamtx run] starting using /usr/bin/mediamtx"
+  exec /usr/bin/mediamtx /etc/mediamtx.yml
+fi
