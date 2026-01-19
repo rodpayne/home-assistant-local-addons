@@ -1,0 +1,22 @@
+#!/usr/bin/execlineb -P
+with-contenv
+s6-setuidgid root
+
+# ----------------------------------------------------
+# Start Python main loop in background
+# ----------------------------------------------------
+
+background {
+  python3 -u /app/GetBrightnessForHomeAssistant.py
+}
+
+# ----------------------------------------------------
+# Health monitoring loop
+# ----------------------------------------------------
+
+loopwhilex true {
+  if { not /usr/local/bin/check }
+    exit 1
+
+  sleep 30
+}

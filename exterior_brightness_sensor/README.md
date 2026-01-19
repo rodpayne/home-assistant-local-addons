@@ -14,18 +14,18 @@ This add‑on is redesigned for **Alpine‑based Home Assistant environments**, 
 - Publishes brightness to MQTT as a percentage
 - Optional Home Assistant MQTT Discovery
 - Optional debug mode that saves frames to `/share/exterior_brightness/`
-- Multi‑stage Dockerfile for small image size
-- Supports cropping to isolate a region of interest
+- Supports cropping to isolate a region of interest, avoiding house lights, etc.
 
 ---
 
-## 🧰 Installation
+## 🧰 Manual Local Installation
 
-1. Add your repository to **Settings → Add‑ons → Add‑on Store → Repositories**  
-2. Install **Exterior Brightness Sensor**  
-3. Configure MQTT + camera settings  
-4. Start the add‑on  
-5. (Optional) Enable debug mode to inspect captured frames
+1. Copy the source `exterior_brightness_sensor` folder to the Home Assistant `/addons` folder through Samba or SSH.
+2. Supervisor may need to then be restarted to see the add-on.
+3. Install the add-on in **Settings> Add-on> Add-on store**.
+4. Configure your camera URL and other options in the add-on Configuration tab. 
+5. Start the add-on in the add-on Info tab.
+6. The `Exterior Brightness` sensor should then be added to Home Assistant.  
 
 ---
 
@@ -91,10 +91,9 @@ The add‑on performs the following steps:
 2. Extract a single frame using `ffmpeg`  
 3. Convert the raw RGB frame to a NumPy array  
 4. Apply optional cropping  
-5. Convert to grayscale  
-6. Compute brightness as the mean pixel value  
-7. Publish brightness to MQTT  
-8. Sleep, with periodic heartbeat writes to `/run/exterior_brightness_heartbeat`
+5. Compute brightness as the mean pixel value  
+6. Publish brightness to MQTT  
+7. Sleep, with periodic heartbeat writes to `/run/exterior_brightness_heartbeat`
 
 This avoids OpenCV entirely and works reliably on Alpine.
 
@@ -114,52 +113,50 @@ This keeps the add‑on small and fast.
 
 ---
 
-## 🎥 ffmpeg‑Based Frame Extraction
+## Debug Mode (Frame Saving)
 
-Instead of `cv2.VideoCapture()`, the add‑on uses:
-
-```python
-ffmpeg.input(url, ss=0).output(
-    "pipe:", vframes=1, format="rawvideo", pix_fmt="rgb24"
-)
-```
-
-This is:
-
-- Faster  
-- More reliable  
-- Fully supported on Alpine  
-- Free of OpenCV’s heavy dependencies  
-
----
-
-## Debug Mode \(Frame Saving\)
-
-When enabled, the add-on saves:
-
-- The raw RGB frame  
-- The cropped grayscale frame  
+When enabled, the add-on saves 
+a png image of the raw RGB frame (with a bounding box for the cropped area)  
 
 into:
 
 `/share/exterior_brightness_sensor/`
 
-Frames are saved as `.npy` files for lossless inspection.
-
-This is invaluable for tuning crop regions and verifying brightness calculations.
+This is can be used for tuning crop regions and verifying brightness calculations.
 
 ---
 
 ## Directory Layout
+
+### Source Tree (what you maintain in GitHub)
+```
+exterior_brightness_sensor/
+├── config.yaml  # add-on configuration
+├── Dockerfile   # add-on Dockerfile
+├── GetBrightnessForHomeAssistant.py
+├── icon.png
+├── README.md
+└── rootfs/      # Files copied directly into the container root
+    ├── etc/
+    │   └── services.d/
+    │       └── brightness/     # s6 service definition
+    │           ├── run
+    │           └── finish
+    └── usr/
+        └── local/
+            └── bin/
+                └── check
+```
+
+### Runtime Filesystem (inside the running container)
 ```
 /app/  
   GetBrightnessForHomeAssistant.py  
 
-/share/exterior_brightness_sensor/  
-  1705290000_raw.npy  
-  1705290000_grey.npy  
+/share/exterior_brightness_sensor/ 
+  1768841550_raw 196.8.png 
+  1768841484_raw 196.5.png
 ```
----
 
 ## Contributing
 

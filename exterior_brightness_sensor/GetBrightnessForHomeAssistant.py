@@ -213,6 +213,8 @@ def video_brightness(video_path, crop=None):
 # Configuration Loader
 # ----------------------------------------------------
 def load_config_file():
+    print("--------------------------------------------------------")
+
     configfile_location = "/data/options.json"
 
     if not os.path.isfile(configfile_location):
@@ -328,6 +330,8 @@ def load_config_file():
 
     with open("/run/heartbeat_timeout", "w") as f:
         f.write(str(timeout))
+
+    print("--------------------------------------------------------")
 
     return config if config_valid else None
 
