@@ -39,23 +39,30 @@ RUN apk update && apk add --no-cache \
 # ────────────────────────────────────────────────────────────────────────────── 
 # Optionally install static ffmpeg-full for aarch64 (Raspberry Pi 4/5)
 # ────────────────────────────────────────────────────────────────────────────── 
-# Perhaps extracted from  alexxit/go2rtc:latest like this:
-# docker cp $(docker create alexxit/go2rtc:latest):/usr/bin/ffmpeg /share/ffmpeg
-# docker cp $(docker create alexxit/go2rtc:latest):/usr/bin/ffprobe /share/ffprobe
-# ────────────────────────────────────────────────────────────────────────────── 
 
 # Copy vendored ffmpeg from vendor stage (if present)
 COPY --from=vendor /opt/ffmpeg/ /opt/ffmpeg/
 
-# Conditionally install vendored ffmpeg if requested and present
+# Conditionally install vendored ffmpeg and/or ffprobe if requested and present
 RUN if [ "$USE_VENDOR" = "true" ] && [ -f /opt/ffmpeg/ffmpeg ]; then \
       echo "Vendored ffmpeg found"; \
-      install -m 755 /opt/ffmpeg/ffmpeg /usr/local/bin/ffmpeg && \
-      install -m 755 /opt/ffmpeg/ffprobe /usr/local/bin/ffprobe; \
+      install -m 755 /opt/ffmpeg/ffmpeg /usr/local/bin/ffmpeg; \
     else \
       echo "No vendored ffmpeg found; using HA base ffmpeg"; \
-    fi \
-    && (ffmpeg -version || true)
+    fi; \
+    if [ "$USE_VENDOR" = "true" ] && [ -f /opt/ffmpeg/ffprobe ]; then \
+      echo "Vendored ffprobe found"; \
+      install -m 755 /opt/ffmpeg/ffprobe /usr/local/bin/ffprobe; \
+    else \
+      echo "No vendored ffprobe found; using HA base ffprobe"; \
+    fi; \
+    echo "ffmpeg version:"; (ffmpeg -version || true); \
+    echo "ffprobe version:"; (ffprobe -version || true)
+
+# Download and install a monospaced font for ffmpeg drawtext
+RUN mkdir -p /usr/local/share/fonts && \
+    wget -O "/usr/local/share/fonts/RobotoMono[wght].ttf" \
+        "https://github.com/google/fonts/raw/main/ofl/robotomono/RobotoMono%5Bwght%5D.ttf"
 
 # Overlay rootfs (s6 services, scripts, configs)
 COPY rootfs/ /
@@ -63,6 +70,8 @@ COPY rootfs/ /
 # Ensure scripts are executable
 RUN chmod +x /etc/services.d/mediamtx/run \
     && chmod +x /etc/services.d/ffmpeg/run \
+    && chmod +x /etc/services.d/ffmpeg/finish \
+    && chmod +x /etc/services.d/watchdog/run \
     && chmod +x /etc/cont-init.d/00-generate-config
 
 # ---- Download MediaMTX (switchable: direct vs auto) ----

@@ -1,41 +1,44 @@
 # Doorbell Camera Preprocessor Add-on  
-A Home Assistant add-on that preprocesses RTSP doorbell camera streams using FFmpeg and MediaMTX, providing a stable, low-latency, HA-friendly output for Frigate, go2rtc, and other consumers.
+
+A Home Assistant add-on that ingests an RTSP camera stream, applies optional lens correction, cropping, and timestamp overlays using `FFmpeg` and republishes the processed stream for Frigate, go2rtc, and other consumers using `Mediamtx`.
+
+This add-on is designed for reliability in real-world camera environments where RTSP feeds may freeze, stall, or drop frames. FFmpeg is supervised and automatically restarted when it becomes unresponsive.
+
+## Overview
 
 This add-on is designed for users who want:
-- A resilient, supervised FFmpeg pipeline
-  - Cropping to provide proper aspect ratio
+
+- RTSP camera ingestion
+- A resilient, supervised FFmpeg pipeline providing:
+  - Cropping and scaling to provide proper aspect ratio
   - Optional lens correction to remove camera fisheye
   - Optional timestamp to replace cropped away camera timestamp 
 - Clean separation between camera ingest and downstream consumers  
-- Automatic restarts when cameras glitch or drop   
+- Automatic recovery when cameras glitch or drop:
+  - frozen frames
+  - stalled RTSP streams
+  - encoder crashes
 
 Sample before and after images:
 
 ![Camera Before and After](docs/camerabeforeandafter.png)
 
----
-
 ## Features
 
-- **Dual supervised services**  
-  - `ffmpeg` — continuously processes the camera stream with reconnect logic  
-  - `mediamtx` — serves the processed stream to Home Assistant, Frigate, or go2rtc  
+- **S6 supervised services**  
+  - `ffmpeg` — continuously processes the camera stream  
+  - `mediamtx` — serves the processed stream to Home Assistant, Frigate, etc.
+  - `watchdog` - periodically checks to ensure that `ffmpeg` is producing output  
 - **Automatic restart on failure**  
-  - standards-compliant s6-overlay v3 ensures both services are independently supervised  
-- **Config generation at startup from add-on Configuration**  
+  - standards-compliant s6-overlay v2 ensures both services are independently supervised  
+- **Config generation at startup from Add-on Configuration**  
   - `/etc/cont-init.d/00-generate-config` writes MediaMTX config dynamically 
   - `/etc/services.d/ffmpeg/run` builds FFmpeg filter chain dynamically
-- **Supports multiple architectures**  
-  - ARM64 (Pi 4/5), AMD64, and others depending on your base image  
-
----
+- **Automatic adjustment of bitrate to reduce load as CPU temperature increases**
 
 ## Configuration
 
-All configuration is done through the add‑on UI.  
-The following fields are available:
-
----
+All configuration is done through the Add‑on UI. The following fields are available:
 
 ### **Camera Settings**
 
@@ -45,6 +48,37 @@ The following fields are available:
 | `original_path` | Name of the pass‑through stream           |
 | `adjusted_path` | Name of the processed stream              |
 | `rtsp_port`     | Port MediaMTX listens on (for output) - provided to ovoid a conflict with Frigate or other camera add-on    |
+
+---
+
+### **FFmpeg Options**
+
+| Option                    | Description                          |
+|---------------------------|--------------------------------------|
+| `ffmpeg_has_hardware_access` | Toggle to indicate that V4L2‑M2M hardware accelleration is available in FFmpeg and should be used. This remains a TODO future development because, in my case, this add-on is on the same hardware as Frigate. |
+| `ffmpeg_has_reconnect_features` | Toggle to indicate that the installed FFmpeg binary supports reconnect and it should be used. |
+
+```
+    -reconnect 1
+    -reconnect_streamed 1
+    -reconnect_delay_max 5
+    -reorder_queue_size 0
+    -max_delay 500000
+```
+
+For Raspberry Pi 4 / Pi 5 (V4L2‑M2M), `config.yaml` must be updated to allow GPU access:
+
+```
+devices:
+  - /dev/video10
+  - /dev/video11
+  - /dev/video12
+
+privileged:
+    - SYS_ADMIN
+
+apparmor: disable
+```
 
 ---
 
@@ -79,26 +113,101 @@ The following fields are available:
 
 ---
 
-## How It Works
+## Manual Local Installation
 
-### 1. Startup (cont-init)
-`/etc/cont-init.d/00-generate-config` runs first.  
-It generates:
+1. Copy the source `doorbell_camera_preprocessor` folder to the Home Assistant `/addons` folder through Samba or SSH.
+2. Supervisor may need to then be restarted to see the add-on. (`ha supervisor restart` and `ha addons reload |grep -E 'slug|version'` commands)
+3. Install the add-on in **Settings> Add-on> Add-on store**.
+4. Configure your camera URL and processing options in the add-on Configuration tab. 
+5. Start the add-on in the Add-on Info tab.
+6. Point Frigate or go2rtc to the MediaMTX output RTSP stream.  
 
+## Troubleshooting
+
+Check the Add-on Log for errors and restarts.
+
+### FFmpeg restarts repeatedly
+- Camera may be dropping packets  
+- Try switching to TCP transport  
+- Check your camera URL  
+
+### MediaMTX not serving stream
+- Ensure FFmpeg is successfully pushing to it  
+- Check logs for `publish` events  
+
+## Development Notes
+
+This add-on was developed on a Reolink Video Doorbell (D340W).
+Other cameras may need to have different configuration parameters set. 
+
+<details>
+  <summary>Click for More Details</summary>
+
+This add-on follows Home Assistant’s official add-on conventions:
+
+- s6-overlay v2 
+- `cont-init.d` for config generation  
+- `services.d` for supervised processes   
+- No hidden magic or undocumented behavior  
+
+Contributors should ensure:
+
+- All scripts use LF line endings  
+- All scripts begin with a valid shebang  
+- All scripts are executable  
+
+### Source Tree (what you maintain in GitHub)
 ```
-/etc/mediamtx.yml
+doorbell_camera_preprocessor/
+├── config.yaml                     # add-on configuration
+├── Dockerfile                      # add-on Dockerfile
+├── icon.png
+├── README.md
+├── opt/
+│   └── ffmpeg/
+│       ├── ffmpeg                  # optional vendored version
+│       └── ffprobe                 # optional vendored version
+└── rootfs/                         # Files copied directly into the container root
+    └── etc/
+        ├── cont-init.d/
+        │   └── 00-generate-config  # generate MediaMTX config
+        └── services.d/
+            ├── ffmpeg/
+            │   └── run             # start FFmpeg filtering
+            ├── mediamtx/
+            │   └── run             # start MediaMTX
+            └── watchdog
+                └── run             # monitor FFmpeg progress
 ```
+### Architecture / How It Works
 
-based on your add-on configuration settings.
+### 1. Initialization (cont-init.d/00-generate-config)
 
-### 2. Services (s6-overlay v3)
-Two supervised services start:
+At startup, the add-on:
+
+- Reads `/data/options.json` for add-on configuration settings
+- Validates required fields
+- Generates `/etc/mediamtx.yml`
+- Prints version information for debugging
+
+### 2. Services (s6-overlay v2)
+Three supervised services start:
 
 - `/etc/services.d/ffmpeg/run`
 - `/etc/services.d/mediamtx/run`
+- `/etc/services.d/watchdog/run`
 
-### 3. FFmpeg Filterchain and Pipeline
+### 3. FFmpeg Filterchain and Pipeline (services.d/ffmpeg)
 FFmpeg ingests your camera stream and publishes an SRT stream to MediaMTX which then publishes a stable RTSP stream for external consumption.
+
+FFmpeg is wrapped in a supervision loop:
+
+- The log file /run/ffmpeg.log is truncated at each restart.
+- The script waits for:
+  - the camera to become reachable
+  - the MediaMTX API to become ready
+- FFmpeg is launched with the configured filter chain.
+- If FFmpeg exits for any reason, it restarts automatically.
 
 Example filterchain:
 
@@ -123,94 +232,58 @@ ffmpeg -hide_banner -rtsp_transport tcp \
   -f mpegts "srt://127.0.0.1:8890?mode=caller&streamid=publish:$ADJ"
 ```
 
-### 4. MediaMTX Output
+### 4. MediaMTX service (services.d/mediamtx)
+
+MediaMTX is launched using the generated configuration.  
+It exposes two paths:
+
+- The original camera feed
+- The processed FFmpeg output
+
+MediaMTX is stable and does not require supervision loops.
 MediaMTX serves the processed stream at:
 
 ```
 rtsp://<addon-ip>:<rtsp_port>/<adjusted_path>
 ```
 
-You can feed this into:
+THese streams can be directed into:
 
 - Home Assistant  
 - Frigate  
 - go2rtc  
 - VLC  
-- Any RTSP consumer  
+- Practically any RTSP consumer  
 
----
+### 5. FFmpeg watchdog (services.d/watchdog)
 
-## Installation
+The watchdog monitors the /run/ffmpeg.log for frame progress.
 
-1. Add the source to Home Assistant `/addons/local_doorbell_camera_preprocessor/` 
-(Supervisor may need to then be restarted to see the add-on) 
-2. Install the add-on in Settings> Add-on> Add-on store
-3. Configure your camera URL and processing options in the add-on Configuration tab 
-4. Start the add-on on the add-on Info tab
-5. Point Frigate or go2rtc at the MediaMTX output stream  
+If the frame number stops advancing for several checks:
 
----
+- FFmpeg is assumed frozen
+- The watchdog kills the encoder
+- The supervision loop restarts it cleanly
 
-## Troubleshooting
+This protects against camera firmware bugs and RTSP stalls that do not trigger FFmpeg timeouts. (A common problem is for FFmpeg to get stuck processing the same frame over and over. It does not crash, but also does not make a processed stream available.)
 
-Check the add-on Log for errors and restarts.
+### Notes for Contributors
 
-### FFmpeg restarts repeatedly
-- Camera may be dropping packets  
-- Try switching to TCP transport  
-- Check your camera URL  
+- The add-on intentionally avoids s6-rc complexity.
+- The legacy services.d model is used for clarity and reliability.
+- FFmpeg supervision is handled entirely within the service directory.
+- The watchdog is essential for real-world camera stability.
 
-### MediaMTX not serving stream
-- Ensure FFmpeg is successfully pushing to it  
-- Check logs for `publish` events  
-
----
-
-## Development Notes
-
-This add-on was developed on a Reolink Video Doorbell (D340W).
-Other cameras may need to have different configuration parameters set. 
-
-This add-on follows Home Assistant’s official add-on conventions:
-
-- s6-overlay v3  
-- `cont-init.d` for config generation  
-- `services.d` for supervised processes   
-- No hidden magic or undocumented behavior  
-
-Contributors should ensure:
-
-- All scripts use LF line endings  
-- All scripts begin with a valid shebang  
-- All scripts are executable  
-
-## Directory Structure
-
-```
-/addons/local_doorbell_camera_preprocessor/
-├── config.yaml                      - add-on configuration
-├── opt/
-│   └── ffmpeg/
-│       ├── ffmpeg                   - optional vendored version
-│       └── ffprobe                  - optional vendored version
-├── rootfs/                          - structure to copy to root for s6
-│   └── etc/
-│       ├── cont-init.d/
-│       │   └── 00-generate-config   - generate MediaMTX config, verify FFmpeg
-│       └── services.d/
-│           ├── ffmpeg/
-│           │   └── run              - configure filter string and start FFmpeg
-│           └── mediamtx/
-│               └── run              - start MediaMTX
-├── Dockerfile                       - add-on Dockerfile
-└── README.md
-```
+</details>
 
 ---
 
 ## Vendored FFmpeg Support
 
 This add-on supports optional, user-provided FFmpeg binaries to provide full FFmpeg capabilities. If present, they are installed into the image during build; if absent, the add-on simply skips them and uses the Home Assistant Alpine image version of FFmpeg (which apparently does not include `drawtext`).
+
+<details>
+  <summary>Click for More Details</summary>
 
 The add-on may require a vendored FFmpeg built with these essentials:
 
@@ -227,19 +300,28 @@ The add-on may require a vendored FFmpeg built with these essentials:
 - SRT output
 - stable reconnect behavior
 
+### Example extraction from go2rtc or some other image
+```
+docker run --rm --platform=linux/arm64 \
+  -v /mnt/data/supervisor/share:/out \
+  alexxit/go2rtc:1.8.0 \
+  sh -c "cp /usr/bin/ffmpeg /usr/bin/ffprobe /out/"
+```
+The challenge is in finding a **static** version that has the needed features. The go2rtc version is not static, so it does not work.  A possibility would be https://johnvansickle.com/ffmpeg/, but I have not tried it yet.
+
 ### Directory Layout
 
 Place the custom FFmpeg binaries in:
 
 ```
-/addons/local_doorbell_camera_preprocessor/
+/doorbell_camera_preprocessor/
 └── opt/
     └── ffmpeg/
         ├── ffmpeg   (optional vendored version)
         └── ffprobe  (optional vendored version)
 ```
 
-These files are copied into the image at build time:
+These files are copied into the image at build time.
 
 ### Conditional Installation Logic
 
@@ -266,6 +348,19 @@ RUN if [ -f /opt/ffmpeg/ffmpeg ]; then \
 - The Dockerfile remains the single source of truth for how binaries are installed and validated.
 
 This structure ensures a clean separation between the add-on’s service layout (`rootfs/`) and optional binary payloads (`opt/ffmpeg/`).
+</details>
+
+---
+
+## Contributing
+
+Submit enhancement suggestions as "issues" on GitHub.
+
+Pull requests are welcome. Please ensure:
+
+- Code is formatted consistently  
+- README updates accompany functional changes  
+- Debug mode remains optional and lightweight  
 
 ---
 
@@ -273,3 +368,5 @@ This structure ensures a clean separation between the add-on’s service layout 
 
 MIT License.  
 Contributions welcome.
+
+---

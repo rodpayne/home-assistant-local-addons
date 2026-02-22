@@ -1,0 +1,41 @@
+#!/usr/bin/with-contenv sh
+
+# $1 = exit code of ffmpeg
+exit_code="$1"
+
+FFMPEG_EXITS_FILE="/run/ffmpeg_exits_file"
+
+get_ffmpeg_restarts() {
+  if [ -f "$FFMPEG_EXITS_FILE" ]; then
+    cat "$FFMPEG_EXITS_FILE" 2>/dev/null || echo 0
+  else
+    echo 0
+  fi
+}
+
+inc_ffmpeg_exits() {
+  total="$(get_ffmpeg_restarts)"
+  total=$((total + 1))
+  echo "$total" > "$FFMPEG_EXITS_FILE"
+  echo "$total"
+}
+
+ffmpeg_exits="$(inc_ffmpeg_exits)"
+
+echo ""
+echo "--------------------------------------------------------"
+echo "[finish] ffmpeg run exited with code exit_code=$exit_code"
+echo "[finish] Total FFmpeg exits so far: $ffmpeg_exits"
+echo "--------------------------------------------------------"
+
+#echo "ps aux | grep ffmpeg"
+#ps aux | grep ffmpeg
+
+# Prevent restart storms
+sleep 1
+
+# Clear log so watchdog starts fresh
+#: > /run/ffmpeg.log
+
+exit 0
+

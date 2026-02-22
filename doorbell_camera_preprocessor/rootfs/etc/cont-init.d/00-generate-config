@@ -1,15 +1,18 @@
 #!/usr/bin/with-contenv bash
 set -e
 
-echo "========================================================"
+echo "==========================================================="
 echo "Doorbell Camera Preprocessor starting (version ${ADDON_VERSION})"
-echo "--------------------------------------------------------"
+echo "-----------------------------------------------------------"
 echo "[init] MediaMTX Version:"
 mediamtx --version 2>/dev/null || echo "mediamtx version not available"
 
 CONFIG_PATH=/data/options.json
 
-echo "--------------------------------------------------------"
+TIMESTAMP_FILE="/run/timestamp.txt"
+echo 'Starting...' > "$TIMESTAMP_FILE" # Ensure timestamp file exists at startup
+
+echo "-----------------------------------------------------------"
 echo "[init] Generating MediaMTX configuration..."
 
 if [ ! -f "$CONFIG_PATH" ]; then
@@ -51,8 +54,8 @@ REDACTED_URL=$(echo "$CAMERA_URL" | sed -E 's#(rtsp://[^:]+):[^@]+@#\1:*REDACTED
 sed "s|$CAMERA_URL|$REDACTED_URL|g" /etc/mediamtx.yml
 #cat /etc/mediamtx.yml
 
-echo "--------------------------------------------------------"
-echo "[init] Version info:"
+echo "-----------------------------------------------------------"
+echo "[init] FFmpeg Version info:"
 ffmpeg -version | head -n 2
 USE_VENDOR="${USE_VENDOR:-false}"
 if [ "$USE_VENDOR" = "true" ]; then
@@ -61,7 +64,7 @@ else
   echo "[init] Ignore vendored ffmpeg and use HA base ffmpeg"
 fi
 echo "[init] binary path: $(which ffmpeg)"
-echo "--------------------------------------------------------"
+echo "-----------------------------------------------------------"
 
 # Don't let a missing camera URL cause MediaMTX to fail silently
 if [ -z "$CAMERA_URL" ] || [ "$CAMERA_URL" = "null" ]; then

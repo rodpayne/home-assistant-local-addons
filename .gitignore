@@ -1,0 +1,2 @@
+doorbell_camera_processor/opt/ffmpeg/*
+!doorbell_camera_processor/opt/ffmpeg/.gitkeep

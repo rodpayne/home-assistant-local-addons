@@ -3,7 +3,7 @@ slug: doorbell_camera_preprocessor
 
 description: |
   Provides the original and an adjusted RTSP stream for Frigate, with cropping, 
-  scaling, and optional lens correction and timestamp. Ideal for doorbell cameras
+  scaling, and optional lens correction and timestamp. Intended for doorbell cameras
   that need preprocessing before use
 
 advanced: true
@@ -16,12 +16,11 @@ build:
     aarch64: ghcr.io/home-assistant/aarch64-base:3.19
   args:
     BUILD_FROM: ghcr.io/home-assistant/aarch64-base:3.19
-    BUILD_VERSION: "2026.01.17"
+    BUILD_VERSION: "2026.02.21"
     USE_VENDOR: "true"   # Set to "true" to use vendored ffmpeg if present
     #                    # Set to "false" to ignore and use HA base ffmpeg
 
-version: "2026.01.17"
-
+version: "2026.02.21"
 startup: services
 init: false
 boot: auto
@@ -38,6 +37,9 @@ options:
     original_path: "front_doorbell_original"
     adjusted_path: "front_doorbell_adjusted"
     rtsp_port: 8554
+  ffmpeg:
+    ffmpeg_has_hardware_access: false
+    ffmpeg_has_reconnect_features: false
   crop:
     crop_width: 2560
     crop_height: 1440
@@ -47,8 +49,8 @@ options:
     enable_lens_correction: false
     lens_cx: 0.5
     lens_cy: 0.5
-    lens_k1: -0.32
-    lens_k2: 0.0
+    lens_k1: -0.36
+    lens_k2: 0.058
   timestamp:
     enable_timestamp: true
 
@@ -58,6 +60,9 @@ schema:
     original_path: str
     adjusted_path: str
     rtsp_port: int
+  ffmpeg:
+    ffmpeg_has_hardware_access: bool
+    ffmpeg_has_reconnect_features: bool
   crop:
     crop_width: int
     crop_height: int
