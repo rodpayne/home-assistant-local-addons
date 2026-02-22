@@ -1,0 +1,128 @@
+#!/usr/bin/with-contenv sh
+
+# File: watchdog/run
+#   Periodically check to see if the python script has written to the heartbeat file.
+
+set -eu
+
+HEARTBEAT="/run/exterior_brightness_heartbeat"  # written by the service every successful report.
+RESTART_TOTAL_FILE="/run/restart_total_file"    # simple file to track total restarts (persists until container restart)
+SERVICE_DIR="/run/service/brightness"
+TIMEOUT_FILE="/run/heartbeat_timeout"           # contains configured timeout (seconds)
+
+CHECK_INTERVAL=30  # how often to check (seconds)
+STARTUP_GRACE=60   # how long to allow for startup (seconds)
+
+log() {
+  # Goes to service stdout -> container/add-on logs
+  echo "[WATCHDOG] $*"
+}
+
+get_total_restarts() {
+  if [ -f "$RESTART_TOTAL_FILE" ]; then
+    cat "$RESTART_TOTAL_FILE" 2>/dev/null || echo 0
+  else
+    echo 0
+  fi
+}
+
+inc_total_restarts() {
+  total="$(get_total_restarts)"
+  total=$((total + 1))
+  echo "$total" > "$RESTART_TOTAL_FILE"
+  echo "$total"
+}
+
+restart_monitored_service() {
+  total="$(inc_total_restarts)"
+  log "Restarting $SERVICE_DIR... (total_restarts=${total})"
+  s6-svc -t "$SERVICE_DIR" 2>/dev/null || /package/admin/s6/command/s6-svc -t "$SERVICE_DIR" || true
+  sleep "$CHECK_INTERVAL"  # After triggering a restart, give the service a chance to be "up" before resuming checks
+}
+
+log "Starting check for $SERVICE_DIR with heartbeat file $HEARTBEAT and timeout file $TIMEOUT_FILE"
+
+while true; do    # Outer loop to handle restarts
+
+  # --- Wait until the monitored service is actually supervised ---
+  while [ ! -e "$SERVICE_DIR/supervise/status" ]; do
+    sleep 0.1
+  done
+
+  # Best-effort wait for "up" (doesn't guarantee heartbeat exists)
+  # [1](https://pkgs.alpinelinux.org/package/edge/main/armv7/s6-portable-utils)
+  s6-svwait -u -t 5000 "$SERVICE_DIR" >/dev/null 2>&1 || true
+
+  # --- Dynamic startup grace based on timeout ---
+  # If timeout file isn't ready yet, fall back to a safe default
+  timeout="$(cat "$TIMEOUT_FILE" 2>/dev/null || echo 120)"
+
+  # Compute grace = clamp(timeout/2, min=30, max=timeout)
+  startup_grace=$(( timeout / 2 ))
+  if [ "$startup_grace" -lt 30 ]; then startup_grace=30; fi
+  if [ "$startup_grace" -gt "$timeout" ]; then startup_grace="$timeout"; fi
+
+  log "Waiting for initial heartbeat (${startup_grace}s grace, timeout=${timeout}s)..."
+
+  grace_deadline=$(( $(date +%s) + startup_grace ))
+  while [ ! -f "$HEARTBEAT" ] && [ "$(date +%s)" -lt "$grace_deadline" ]; do
+    sleep 1
+  done
+
+  if [ -f "$HEARTBEAT" ]; then
+    log "OK: Initial heartbeat detected"
+  else
+    log "FAIL: heartbeat file missing"
+    restart_monitored_service
+    continue  # Restart outer loop to wait for service to be supervised again
+  fi
+
+  # Wait (briefly) until monitored service is "up"
+  #   -u waits until service is up; -t is milliseconds.
+  #   [5](https://skarnet.org/software/s6/s6-svwait.html)
+  s6-svwait -u -t 5000 "$SERVICE_DIR" >/dev/null 2>&1 || true
+
+  #---------------------------------------------------------
+
+  OK_INTERVAL=600            # Wall-clock divider every 10 minutes
+
+  # --- Compute next wall-clock boundary ---
+  now_epoch="$(date +%s)"
+  next_ok=$(( (now_epoch / OK_INTERVAL + 1) * OK_INTERVAL ))
+
+  log "Started... (checks every ${CHECK_INTERVAL}s, OK logs every 10min on boundaries)"
+
+  while true; do
+    # 1) Perform the health check
+    if [ ! -f "$HEARTBEAT" ]; then
+      log "FAIL: heartbeat file missing"
+      restart_monitored_service
+      continue 2  # Restart outer loop to re-wait for service supervision and startup grace
+    elif [ ! -f "$TIMEOUT_FILE" ]; then
+      log "FAIL: timeout file missing"
+      restart_monitored_service
+      continue 2
+    else
+      timeout="$(cat "$TIMEOUT_FILE" 2>/dev/null || echo 0)"
+      now="$(date +%s)"
+      mtime="$(stat -c %Y "$HEARTBEAT" 2>/dev/null || echo 0)"
+      age=$(( now - mtime ))
+
+      if [ "$age" -gt "$timeout" ]; then
+        log "FAIL: heartbeat age ${age}s exceeds timeout ${timeout}s"
+        restart_monitored_service
+        continue 2
+      else
+        # 2) Log OK only on wall-clock 10-minute boundaries
+          if [ "$now" -ge "$next_ok" ]; then
+              total="$(get_total_restarts)"
+              ts="$(date -d "@$now" '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null || date '+%Y-%m-%d %H:%M:%S %Z')"
+              log "OK: heartbeat age ${age}s (total_restarts=${total}) ---- ${ts} ----"
+              next_ok=$(( next_ok + OK_INTERVAL ))
+          fi
+      fi
+    fi
+
+    sleep "$CHECK_INTERVAL"
+  done
+done

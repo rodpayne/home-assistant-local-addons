@@ -1,15 +1,19 @@
+# File: GetBrightnessForHomeAssistant.py
+#   Read the add-on configuration.
+#   Periodically read a frame from the specified camera.
+#   Compute the average brightness within a cropped area.
+#   Send an MQTT message to be used by Home Assistant.
+
 import ffmpeg
 import numpy as np
 import os
 import random
 import time
 import json
+
 from PIL import Image, ImageDraw
 from paho.mqtt import client as mqtt_client
 from urllib.parse import urlparse, urlunparse
-
-# debug_save_frames = False
-# debug_path = "/share/exterior_brightness_sensor"
 
 
 def redact_password(url: str) -> str:
@@ -51,26 +55,24 @@ def redact_password(url: str) -> str:
 
 # ----------------------------------------------------
 # Heartbeat
+#   - called once per successful brightness report
+#   - approximately every report_interval_seconds
 # ----------------------------------------------------
+
 HEARTBEAT_FILE = "/run/exterior_brightness_heartbeat"
-HEARTBEAT_INTERVAL = 30  # seconds
-_last_heartbeat = 0
+TIMEOUT_FILE = "/run/heartbeat_timeout"  # file containing configured timeout in seconds
 
 
 def heartbeat():
-    """Write a timestamp to the heartbeat file every HEARTBEAT_INTERVAL seconds."""
-    global _last_heartbeat
-    now = time.time()
-
-    if now - _last_heartbeat >= HEARTBEAT_INTERVAL:
-        try:
-            with open(HEARTBEAT_FILE, "w") as f:
-                f.write(str(int(now)))
-            # print("Heartbeat")
-        except Exception as e:
-            print(f"Failed to write heartbeat: {e}")
-
-        _last_heartbeat = now
+    """Write the current timestamp to the heartbeat file for the watchdog to monitor."""
+    now = int(time.time())
+    try:
+        with open(HEARTBEAT_FILE, "w") as f:
+            f.write(str(now))
+            f.flush()
+            os.fsync(f.fileno())
+    except Exception as e:
+        print(f"Failed to write heartbeat: {e}")
 
 
 # ----------------------------------------------------
@@ -326,9 +328,8 @@ def load_config_file():
         debug_path = "/share/exterior_brightness_sensor"
 
     # save the timeout value for the healthcheck
-    timeout = report_interval_seconds * 2
-
-    with open("/run/heartbeat_timeout", "w") as f:
+    timeout = (report_interval_seconds * 2) + 1
+    with open(TIMEOUT_FILE, "w") as f:
         f.write(str(timeout))
 
     print("--------------------------------------------------------")
@@ -424,11 +425,12 @@ def run():
                     print(f"Sent `{msg}` to topic `{state_topic}`")
                 else:
                     print(f"Failed to send `{msg}` to topic {state_topic}")
+                # Record brightness is not None for watchdog heartbeat
+                heartbeat()
 
-            # Sleep with heartbeat
+            # Sleep
             sleep_remaining = report_interval_seconds
             while sleep_remaining > 0:
-                heartbeat()
                 time.sleep(1)
                 sleep_remaining -= 1
 

@@ -9,7 +9,7 @@ This add‑on is redesigned for **Alpine‑based Home Assistant environments**, 
 
 ## 🌟 Features
 
-- Fast, lightweight brightness extraction using `ffmpeg`
+- Fast, lightweight brightness extraction using `FFmpeg`
 - Fully compatible with Alpine (no OpenCV required)
 - Publishes brightness to MQTT as a percentage
 - Optional Home Assistant MQTT Discovery
@@ -21,11 +21,11 @@ This add‑on is redesigned for **Alpine‑based Home Assistant environments**, 
 ## 🧰 Manual Local Installation
 
 1. Copy the source `exterior_brightness_sensor` folder to the Home Assistant `/addons` folder through Samba or SSH.
-2. Supervisor may need to then be restarted to see the add-on.
+2. Supervisor may need to then be restarted to see the add-on. (`ha supervisor restart` and `ha addons reload |grep -E 'slug|version'` commands)
 3. Install the add-on in **Settings> Add-on> Add-on store**.
 4. Configure your camera URL and other options in the add-on Configuration tab. 
 5. Start the add-on in the add-on Info tab.
-6. The `Exterior Brightness` sensor should then be added to Home Assistant.  
+6. The `Exterior Brightness` sensor should then be automatically added to Home Assistant.  
 
 ---
 
@@ -56,6 +56,8 @@ This add‑on is redesigned for **Alpine‑based Home Assistant environments**, 
 | `crop-width` | Crop width |
 | `crop-height` | Crop height |
 | `report_interval_seconds` | How often to publish brightness |
+| `scale_maximum` | Brightness value to scale to 100% |
+| `scale_minimum` | Brightness value to scale to 0% |
 
 ### **Debug**
 | Key | Description |
@@ -88,15 +90,47 @@ This section documents the internal architecture, build pipeline, and debugging 
 The add‑on performs the following steps:
 
 1. Probe the RTSP stream to determine width/height  
-2. Extract a single frame using `ffmpeg`  
+2. Extract a single frame using `FFmpeg`  
 3. Convert the raw RGB frame to a NumPy array  
 4. Apply optional cropping  
 5. Compute brightness as the mean pixel value  
 6. Publish brightness to MQTT  
-7. Sleep, with periodic heartbeat writes to `/run/exterior_brightness_heartbeat`
+7. Write a heartbeat timestamp to `/run/exterior_brightness_heartbeat`
+8. A separate `brightness-watchdog` service:
+   - Monitors the heartbeat file age
+   - Applies a dynamic startup grace period
+   - Restarts the `brightness` service on failure
+   - Logs failures immediately and healthy status every 10 minutes
 
 This avoids OpenCV entirely and works reliably on Alpine.
 
+## 🩺 Watchdog Behavior
+
+The add-on includes a dedicated watchdog service (`brightness-watchdog`) that
+monitors application health using a heartbeat mechanism.
+
+### Heartbeat
+- The Python process writes a timestamp to:
+  - `/run/exterior_brightness_heartbeat`
+- For configuration, the watchdog reads:
+  - `/run/heartbeat_timeout` (seconds)
+
+### Startup Grace Period
+- At startup, the watchdog waits for the first heartbeat
+- Grace duration is calculated dynamically:
+  - `grace = min(max(timeout / 2, 30), timeout)`
+- This prevents false failures during initialization
+
+### Failure Handling
+- If the heartbeat file is missing or stale:
+  - A failure is logged immediately
+  - The `brightness` service is restarted via `s6-svc`
+  - The watchdog continues running
+
+### Logging Policy
+- **FAIL**: logged immediately
+- **OK**: logged every 10 minutes, aligned to wall-clock boundaries
+  (`:00`, `:10`, `:20`, etc.)
 ---
 
 ## 🐋 Multi‑Stage Dockerfile
@@ -126,39 +160,50 @@ This is can be used for tuning crop regions and verifying brightness calculation
 
 ---
 
-## Directory Layout
+## Directory Structure
 
 ### Source Tree (what you maintain in GitHub)
 ```
 exterior_brightness_sensor/
-├── config.yaml  # add-on configuration
-├── Dockerfile   # add-on Dockerfile
-├── GetBrightnessForHomeAssistant.py
+├── config.yaml
+├── Dockerfile
+├── GetBrightnessForHomeAssistant.py   # main processing script
 ├── icon.png
 ├── README.md
-└── rootfs/      # Files copied directly into the container root
-    ├── etc/
-    │   └── services.d/
-    │       └── brightness/     # s6 service definition
-    │           ├── run
-    │           └── finish
-    └── usr/
-        └── local/
-            └── bin/
-                └── check
+└── rootfs/                            # copied to root in the image
+    └── etc/
+        └── services.d/
+            ├── brightness/
+            │   └── run                # runs Python (foreground, supervised)
+            └── watchdog/
+                └── run                # monitors heartbeat and restarts brightness
 ```
+
+Note: **No `finish` scripts are used (intentionally).**
+Services are designed to restart and continue running rather than stopping
+the container on failure.
 
 ### Runtime Filesystem (inside the running container)
 ```
-/app/  
-  GetBrightnessForHomeAssistant.py  
+/app/
+└── GetBrightnessForHomeAssistant.py  
 
-/share/exterior_brightness_sensor/ 
-  1768841550_raw 196.8.png 
-  1768841484_raw 196.5.png
+/share/
+└── exterior_brightness_sensor/        # (configurable)
+    ├── 1768841550_raw 196.8.png 
+    ├── 1768841484_raw 196.5.png
+    └── etc.
+
+/run/
+├── exterior_brightness_heartbeat
+├── heartbeat_timeout
+└── restart_total_file
+
 ```
 
 ## Contributing
+
+Submit enhancement suggestions as "issues" on GitHub.
 
 Pull requests are welcome. Please ensure:
 

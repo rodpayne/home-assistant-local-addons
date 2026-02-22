@@ -30,11 +30,8 @@ RUN apk add --no-cache ffmpeg
 # Copy s6 rootfs overlay
 COPY rootfs/ /
 
-# Ensure service scripts and check script are executable
-RUN chmod -R 755 /etc/services.d \
-    && chmod 755 /usr/local/bin/check
-
-WORKDIR /app
+# Ensure all s6 service scripts are executable
+RUN chmod -R 755 /etc/services.d
 
 # Ensure /share exists and is writable
 RUN mkdir -p /share && \
@@ -46,5 +43,6 @@ COPY --from=builder /build/wheels /wheels
 # Install wheels without compiling anything
 RUN pip install --no-cache-dir /wheels/*
 
-# Copy script
+# Copy python script
+WORKDIR /app
 COPY GetBrightnessForHomeAssistant.py .

@@ -3,7 +3,7 @@ description: |
   A lightweight Home Assistant add‑on that measures outdoor brightness
   by sampling a single frame per interval from an RTSP camera stream
   and publishing the brightness percentage to MQTT
-version: "2026.01.19c"
+version: "2026.02.07"
 slug: "exterior_brightness_sensor"
 init: false
 startup: services

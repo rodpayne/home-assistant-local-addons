@@ -1,3 +1,0 @@
-#!/usr/bin/execlineb -P
-# Always restart brightness
-exit 0
