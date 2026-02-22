@@ -2,8 +2,11 @@
 set -e
 set -o pipefail
 
-API_PORT="${API_PORT:-9997}"
+FFMPEG_LOG_OUTPUT="/run/ffmpeg.log"
 
+TIMESTAMP_FILE="/run/timestamp.txt"
+
+API_PORT="${API_PORT:-9997}"
 CONFIG_PATH=/data/options.json
 
 RTSP_PORT=$(jq -r '.camera.rtsp_port' "$CONFIG_PATH")
@@ -23,22 +26,74 @@ LENS_K2=$(jq -r '.lens_correction.lens_k2' "$CONFIG_PATH")
 
 TIMESTAMP_ENABLE=$(jq -r '.timestamp.enable_timestamp' "$CONFIG_PATH")
 
+RECONNECT_FEATURES=$(jq -r '.ffmpeg.ffmpeg_has_reconnect_features' "$CONFIG_PATH")  
+
+###############################################
+# Build filter chain with optional components
+###############################################
+
 FILTERS=""
-[ "$LENS_ENABLE" = "true" ] && FILTERS="lenscorrection=cx=$LENS_CX:cy=$LENS_CY:k1=$LENS_K1:k2=$LENS_K2,"
-FILTERS="${FILTERS}crop=$CROP_W:$CROP_H:$CROP_X:$CROP_Y_EXPR,scale=1920:-1"
-[ "$ENABLE_TS" = "true" ] && FILTERS="${FILTERS},drawtext=text=%{localtime\\:%Y-%m-%d\\ %H\\\\:%M\\\\:%S}:fontcolor=white:fontsize=36:box=1:boxcolor=0x000000AA:x=w-tw-20:y=h-th-20"
+
+# Lens correction (optional)
+if [ "$LENS_ENABLE" = "true" ]; then
+  FILTERS="${FILTERS}lenscorrection=cx=${LENS_CX}:cy=${LENS_CY}:k1=${LENS_K1}:k2=${LENS_K2},"
+fi
+
+# Crop + scale (always applied)
+FILTERS="${FILTERS}crop=${CROP_W}:${CROP_H}:${CROP_X}:${CROP_Y_EXPR},scale=1920:-1"
+
+# Timestamp overlay (optional)
+if [ "$TIMESTAMP_ENABLE" = "true" ]; then
+  FILTERS="${FILTERS},drawtext=fontfile=/usr/local/share/fonts/RobotoMono\[wght\].ttf"
+  FILTERS="${FILTERS}:textfile=$TIMESTAMP_FILE:reload=1"
+  FILTERS="${FILTERS}:fontcolor=white:fontsize=36:box=1:boxcolor=0x00000044:boxborderw=8"
+  FILTERS="${FILTERS}:x=w-tw-40:y=h-th-30"
+fi
+
+#FILTERS=""
+#
+## Lens correction (optional)
+#if [ "$LENS_ENABLE" = "true" ]; then
+#  FILTERS="${FILTERS}lenscorrection=cx=${LENS_CX}:cy=${LENS_CY}:k1=${LENS_K1}:k2=${LENS_K2},"
+#fi
+#
+## Crop + scale (always applied)
+#FILTERS="${FILTERS}crop=${CROP_W}:${CROP_H}:${CROP_X}:${CROP_Y_EXPR},scale=1920:-1"
+#
+## Timestamp overlay (optional)
+#if [ "$TIMESTAMP_ENABLE" = "true" ]; then
+#  FILTERS="${FILTERS},drawtext=fontfile=/usr/local/share/fonts/RobotoMono\[wght\].ttf"
+#  FILTERS="${FILTERS}:text='%{localtime:%Y-%m-%d %H:%M:%S}'"
+#  FILTERS="${FILTERS}:fontcolor=white:fontsize=36:box=1:boxcolor=0x000000AA"
+#  FILTERS="${FILTERS}:x=w-tw-20:y=h-th-20"
+#fi
 
 echo "--------------------------------------------------------"
 echo "[ffmpeg run] filter chain: $FILTERS"
 echo "--------------------------------------------------------"
 
+###############################################
+# Prepare log file
+###############################################
+
+mkdir -p /run
+: > "$FFMPEG_LOG_OUTPUT"
+
+###############################################
+# Wait for camera
+###############################################
+
 echo "[ffmpeg run] checking camera $CAMERA_URL..."
-until ffprobe -rtsp_transport tcp  -rw_timeout 5000000 \
--v error -i "$CAMERA_URL" >/dev/null 2>&1; do
+until ffprobe -rtsp_transport tcp -rw_timeout 5000000 \
+  -v error -i "$CAMERA_URL" >/dev/null 2>&1; do
   echo "[ffmpeg run] camera unreachable, retrying..."
   sleep 1
 done
 echo "[ffmpeg run] camera is ready"
+
+###############################################
+# Wait for MediaMTX API
+###############################################
 
 echo "[ffmpeg run] waiting for MediaMTX API..."
 until curl -fsS "http://127.0.0.1:${API_PORT}/v3/paths/list" >/dev/null 2>&1; do
@@ -47,16 +102,133 @@ until curl -fsS "http://127.0.0.1:${API_PORT}/v3/paths/list" >/dev/null 2>&1; do
 done
 echo "[ffmpeg run] MediaMTX is ready."
 
-echo "[ffmpeg run] starting encoder..."
-exec ffmpeg -hide_banner -rtsp_transport tcp \
- -i "$CAMERA_URL" \
-  -an \
-  -threads 2 \
-  -vf "$FILTERS" \
-  -vcodec libx264 -preset veryfast -tune zerolatency -pix_fmt yuv420p \
-  -crf 18 \
-  -b:v 3500k -maxrate 3500k -bufsize 7000k \
-  -profile:v high -level 4.2 \
-  -g 30 -keyint_min 30 -sc_threshold 0 \
-  -muxdelay 0 \
-  -f mpegts "srt://127.0.0.1:8890?mode=caller&streamid=publish:$ADJ"
+#echo "--------------------------------------------------------"
+#echo "[ffmpeg run] Diagnostic probe of camera stream:"
+#echo "--------------------------------------------------------"
+#ffprobe -rtsp_transport tcp -loglevel debug -show_streams "$CAMERA_URL"
+
+#echo "--------------------------------------------------------"
+#echo "[ffmpeg run] Diagnostic h264_mp4toannexb:"
+#echo "--------------------------------------------------------"
+#ffmpeg -rtsp_transport tcp -probesize 50M -analyzeduration 10M \
+#  -i "$CAMERA_URL" \
+#  -an -threads 2 -vf "$FILTERS" \
+#  -c:v copy -bsf:v h264_mp4toannexb \
+#  -f mpegts "udp://127.0.0.1:1234"
+
+FFMPEG_EXITS_FILE="/run/ffmpeg_exits_file"
+
+get_ffmpeg_restarts() {
+  if [ -f "$FFMPEG_EXITS_FILE" ]; then
+    cat "$FFMPEG_EXITS_FILE" 2>/dev/null || echo 0
+  else
+    echo 0
+  fi
+}
+
+inc_ffmpeg_exits() {
+  total="$(get_ffmpeg_restarts)"
+  total=$((total + 1))
+  echo "$total" > "$FFMPEG_EXITS_FILE"
+  echo "$total"
+}
+
+# build an array of optional input options
+RECONNECT_OPTS=()
+if [ "${RECONNECT_FEATURES}" = "true" ]; then
+  echo "[ffmpeg run] FFmpeg reconnect features enabled"
+  RECONNECT_OPTS=(
+    -reconnect 1
+    -reconnect_streamed 1
+    -reconnect_delay_max 5
+    -reorder_queue_size 0
+    -max_delay 500000
+  )
+else
+  echo "[ffmpeg run] FFmpeg reconnect features NOT enabled"
+fi
+
+###############################################
+# Supervised FFmpeg loop
+###############################################
+
+while true; do
+    BITRATE_FILE="/run/ffmpeg-bitrate"
+    BITRATE=$(cat $BITRATE_FILE 2>/dev/null || echo "3500")
+    BITRATE_2x=$((BITRATE * 2))
+
+    echo "[ffmpeg run] starting encoder at ${BITRATE}k bitrate..."
+
+    # version from 2026.01.17, before the ffmpeg reconnect features were added:
+    exec ffmpeg -hide_banner -rtsp_transport tcp \
+    -i "$CAMERA_URL" \
+      -an \
+      -threads 2 \
+      -vf "$FILTERS" \
+      -vcodec libx264 -preset veryfast -tune zerolatency -pix_fmt yuv420p \
+      -crf 18 \
+      -b:v ${BITRATE}k -maxrate ${BITRATE}k -bufsize ${BITRATE_2x}k \
+      -profile:v high -level 4.2 \
+      -g 30 -keyint_min 30 -sc_threshold 0 \
+      -muxdelay 0 \
+      -f mpegts "srt://127.0.0.1:8890?mode=caller&streamid=publish:$ADJ" \
+    2>&1 | tee "$FFMPEG_LOG_OUTPUT"
+
+  ## version that works with older ffmpeg (e.g. in HA base image as of mid-2024):
+  #    exec ffmpeg -hide_banner \
+  #    -rtsp_transport tcp \
+  #    -rtsp_flags prefer_tcp \
+  #    -max_interleave_delta 0 \
+  #    -i "$CAMERA_URL" \
+  #    -an \
+  #    -threads 2 \
+  #    -vf "$FILTERS" \
+  #    -vcodec libx264 -x264opts asm=0 -preset veryfast -tune zerolatency -pix_fmt yuv420p \
+  #    -crf 18 \
+  #    -b:v ${BITRATE}k -maxrate ${BITRATE}k -bufsize ${BITRATE_2x}k \
+  #    -profile:v high -level 4.2 \
+  #    -g 30 -keyint_min 30 -sc_threshold 0 \
+  #    -muxdelay 0 \
+  #    -f mpegts \
+  #    "srt://127.0.0.1:8890?mode=caller&streamid=publish:$ADJ&timeout=5000&latency=50&linger=0&transtype=live" \
+  #    2>&1 | tee "$FFMPEG_LOG_OUTPUT"
+
+  ## version developed/tested with the static ffmpeg that was built:
+  #exec ffmpeg -hide_banner \
+  #    -rtsp_transport tcp \
+  #    -rtsp_flags prefer_tcp \
+  #    -max_interleave_delta 0 \
+  #    -probesize 50M \
+  #    -analyzeduration 10M \
+  #    -err_detect ignore_err \
+  #    -fflags +discardcorrupt \
+  #    -flags low_delay \
+  #    -flags2 +fast \
+  #    -use_wallclock_as_timestamps 1 \
+  #    "${RECONNECT_OPTS[@]}" \
+  #    -i "$CAMERA_URL" \
+  #    -an \
+  #    -threads 2 \
+  #    -vf "$FILTERS" \
+  #    -vcodec libx264 -x264opts asm=0 -preset veryfast -tune zerolatency -pix_fmt yuv420p \
+  #    -crf 18 \
+  #    -b:v ${BITRATE}k -maxrate ${BITRATE}k -bufsize ${BITRATE_2x}k \
+  #    -profile:v high -level 4.2 \
+  #    -g 30 -keyint_min 30 -sc_threshold 0 \
+  #    -muxdelay 0 \
+  #    -f mpegts \
+  #    "srt://127.0.0.1:8890?mode=caller&streamid=publish:$ADJ&timeout=5000&latency=50&linger=0&transtype=live" \
+  #  2>&1 | tee "$FFMPEG_LOG_OUTPUT"
+
+  #   "srt://127.0.0.1:8890?mode=caller&streamid=publish:front_doorbell_adjusted&transtype=live&latency=20&linger=0&timeout=2000"
+  #  "srt://127.0.0.1:8890?mode=caller&latency=20&linger=0&transtype=live&timeout=2000"
+
+    ffmpeg_exits=inc_ffmpeg_exits
+    echo ""
+    echo "--------------------------------------------------------"
+    echo "[ffmpeg run] encoder exited with code $? — restarting in 5 seconds..."
+    echo "[ffmpeg run] Total FFmpeg exits so far: $ffmpeg_exits"
+    echo "--------------------------------------------------------"
+    : > "$FFMPEG_LOG_OUTPUT"
+    sleep 5
+done
