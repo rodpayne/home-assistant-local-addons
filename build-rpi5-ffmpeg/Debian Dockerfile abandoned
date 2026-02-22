@@ -1,0 +1,200 @@
+# Static FFmpeg (ARM64) with OpenSSL, FriBidi, HarfBuzz 12.3.2, FreeType (with HarfBuzz), SRT
+ARG DEBIAN_TAG=bookworm
+FROM --platform=linux/arm64 debian:${DEBIAN_TAG} AS builder
+
+ARG OPENSSL_VERSION=3.3.0
+ARG SRT_TAG=v1.5.4
+ARG FREETYPE_TAG=VER-2-13-0
+ARG HARFBUZZ_TAG=12.3.2
+ARG FFMPEG_REF=master
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:/usr/local/lib/aarch64-linux-gnu/pkgconfig:/usr/lib/aarch64-linux-gnu/pkgconfig"
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+#? SHELL ["/bin/bash", "-o", "pipefail", "-euxo", "pipefail", "-c"]
+
+# Build dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates build-essential pkg-config git yasm nasm cmake meson ninja-build \
+    autoconf automake libtool wget curl libpng-dev zlib1g-dev libbz2-dev pkgconf \
+    python3 python3-distutils sed grep coreutils make gcc g++ perl pkgconf-bin xz-utils && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build
+
+# OpenSSL (static)
+RUN wget -q https://www.openssl.org/source/openssl-${OPENSSL_VERSION}.tar.gz && \
+    tar xzf openssl-${OPENSSL_VERSION}.tar.gz && \
+    cd openssl-${OPENSSL_VERSION} && \
+    ./Configure linux-aarch64 no-shared no-module no-dso --prefix=/usr/local && \
+    make -j"$(nproc)" && make install_sw && \
+    cd /build && rm -rf openssl-${OPENSSL_VERSION}*
+
+# FriBidi (static)
+RUN git clone --depth 1 https://github.com/fribidi/fribidi.git fribidi && \
+    cd fribidi && mkdir -p build && cd build && \
+    meson setup .. -Ddefault_library=static -Dtests=false -Ddocs=false && \
+    meson compile -C . && meson install -C . && \
+    cd /build && rm -rf fribidi
+
+# Build FreeType once (static) and then HarfBuzz against it
+RUN git clone --depth 1 --branch ${FREETYPE_TAG} https://gitlab.freedesktop.org/freetype/freetype.git freetype && \
+    cd freetype && ./autogen.sh && \
+    ./configure --prefix=/usr/local --enable-static --disable-shared \
+      --with-png=yes --with-zlib=yes --with-bzip2=yes && \
+    make -j"$(nproc)" && make install && cd /build && rm -rf freetype
+
+RUN set -eux; \
+    git clone --depth 1 --branch "${HARFBUZZ_TAG}" https://github.com/harfbuzz/harfbuzz.git harfbuzz 2>/dev/null || { \
+      git clone --depth 1 https://github.com/harfbuzz/harfbuzz.git harfbuzz; \
+      cd harfbuzz; git fetch --tags --depth=1; git checkout "${HARFBUZZ_TAG}"; cd /build; \
+    }; \
+    cd harfbuzz && mkdir -p build && cd build && \
+    meson setup .. \
+      -Ddefault_library=static \
+      -Dtests=disabled \
+      -Ddocs=disabled \
+      -Dglib=disabled \
+      -Dicu=disabled \
+      -Dfreetype=enabled && \
+    meson compile -C . && meson install -C . && \
+    cd /build && rm -rf harfbuzz
+
+# Symlink multiarch static libs into /usr/local/lib (if present)
+RUN mkdir -p /usr/local/lib/aarch64-linux-gnu || true && \
+    for f in /usr/local/lib/aarch64-linux-gnu/*.a; do \
+        [ -e "$f" ] && ln -svf "$f" /usr/local/lib/; \
+    done
+
+# Quick verification: ensure FreeType exports the variable-font symbols HarfBuzz needs
+RUN set -eux; \
+    echo "=== freetype pkg-config ==="; pkg-config --modversion freetype2 || true; \
+    echo "=== checking libfreetype symbols (static) ==="; \
+    nm -g /usr/local/lib/libfreetype.a 2>/dev/null | grep -E 'FT_Get_MM_Var|FT_Set_Var_Design_Coordinates|FT_Get_Var_Blend_Coordinates' || true; \
+    echo "=== checking libfreetype symbols (shared) ==="; \
+    nm -gD /usr/local/lib/libfreetype.so 2>/dev/null | grep -E 'FT_Get_MM_Var|FT_Set_Var_Design_Coordinates|FT_Get_Var_Blend_Coordinates' || true
+
+# Symlink multiarch static libs into /usr/local/lib (Option A)
+RUN mkdir -p /usr/local/lib/aarch64-linux-gnu || true && \
+    for f in /usr/local/lib/aarch64-linux-gnu/*.a; do \
+        [ -e "$f" ] && ln -svf "$f" /usr/local/lib/; \
+    done
+
+# Add -lm to Libs.private for FreeType and HarfBuzz
+RUN sed -i 's|Libs.private:|Libs.private: -lm |' /usr/local/lib/pkgconfig/freetype2.pc || true && \
+    sed -i 's|Libs.private:|Libs.private: -lm |' /usr/local/lib/aarch64-linux-gnu/pkgconfig/freetype2.pc || true && \
+    sed -i 's|Libs.private:|Libs.private: -lm |' /usr/local/lib/pkgconfig/harfbuzz.pc || true && \
+    sed -i 's|Libs.private:|Libs.private: -lm |' /usr/local/lib/aarch64-linux-gnu/pkgconfig/harfbuzz.pc || true
+
+# Sanity check
+RUN echo "=== pkg-config freetype2 ===" && pkg-config --static --libs freetype2 && \
+    echo "=== pkg-config harfbuzz ===" && pkg-config --static --libs harfbuzz
+
+# SRT (shared+static so pkg-config is installed)
+RUN git clone --depth 1 --branch ${SRT_TAG} https://github.com/Haivision/srt.git srt && \
+    cd srt && \
+    cmake . \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DENABLE_SHARED=ON \
+      -DENABLE_STATIC=ON \
+      -DENABLE_PKGCONFIG=ON \
+      -DUSE_OPENSSL_PC=OFF \
+      -DOPENSSL_ROOT_DIR=/usr/local \
+      -DCMAKE_INSTALL_PREFIX=/usr/local \
+      -DCMAKE_INSTALL_LIBDIR=lib && \
+    make -j"$(nproc)" && make install && cd /build && rm -rf srt
+
+# FFmpeg source
+RUN git clone --depth 1 --branch ${FFMPEG_REF} https://github.com/FFmpeg/FFmpeg.git ffmpeg
+WORKDIR /build/ffmpeg
+
+# FFmpeg configure (robust, editor-friendly, capture output, but don't fail the build step)
+RUN set -eux && \
+    printf '%s\n' '#!/bin/bash' \
+      'set -euxo pipefail' \
+      '' \
+      'export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:/usr/local/lib/aarch64-linux-gnu/pkgconfig:/usr/lib/aarch64-linux-gnu/pkgconfig"' \
+      '' \
+      '# Use pkg-config to get correct cflags and static libs; ensure harfbuzz libs come before freetype' \
+      'FREETYPE_CFLAGS="$(pkg-config --cflags freetype2 2>/dev/null || true)"' \
+      'HARF_CFLAGS="$(pkg-config --cflags harfbuzz 2>/dev/null || true)"' \
+      'EXTRA_CFLAGS="$FREETYPE_CFLAGS $HARF_CFLAGS -I/usr/local/include"' \
+      '' \
+      'HARF_LIBS="$(pkg-config --static --libs harfbuzz 2>/dev/null || true)"' \
+      'FREETYPE_LIBS="$(pkg-config --static --libs freetype2 2>/dev/null || true)"' \
+      'SRT_LIBS="$(pkg-config --static --libs srt 2>/dev/null || true)"' \
+      '' \
+      '# Use a linker group so circular/static deps (harfbuzz <-> freetype etc.) resolve' \
+      'EXTRA_LDFLAGS="-Wl,--start-group $HARF_LIBS $FREETYPE_LIBS $SRT_LIBS -Wl,--end-group"' \
+      'echo "EXTRA_LDFLAGS=$EXTRA_LDFLAGS"' \
+      'echo "EXTRA_CFLAGS=$EXTRA_CFLAGS"' \
+      'echo "EXTRA_LDFLAGS=$EXTRA_LDFLAGS"' \
+      '' \
+      'PKG_CONFIG_DEBUG_SPEW=1 ./configure \' \
+      '    --prefix=/usr/local \' \
+      '    --pkg-config=/usr/bin/pkg-config \' \
+      '    --pkg-config-flags="--static" \' \
+      '    --enable-gpl \' \
+      '    --enable-version3 \' \
+      '    --disable-debug \' \
+      '    --disable-doc \' \
+      '    --disable-shared \' \
+      '    --enable-static \' \
+      '    --disable-everything \' \
+      '    --enable-filter=drawtext \' \
+      '    --enable-libfreetype \' \
+      '    --enable-libharfbuzz \' \
+      '    --enable-openssl \' \
+      '    --enable-libsrt \' \
+      '    --enable-v4l2-m2m \' \
+      '    --enable-ffmpeg \' \
+      '    --enable-ffprobe \' \
+      '    --enable-network \' \
+      '    --enable-protocol=file \' \
+      '    --enable-protocol=rtsp \' \
+      '    --enable-protocol=srt \' \
+      '    --extra-cflags="$EXTRA_CFLAGS" \' \
+      '    --extra-ldflags="$EXTRA_LDFLAGS"' \
+    > /tmp/ffmpeg-configure.sh && \
+    chmod +x /tmp/ffmpeg-configure.sh && \
+    /bin/bash -eux /tmp/ffmpeg-configure.sh 2>&1 | tee /build/ffmpeg-configure-output.txt || true
+
+# FFmpeg make and install (robust, editor-friendly, capture output, but don't fail the build step)
+RUN set -eux && \
+    printf '%s\n' '#!/bin/bash' \
+      'set -euxo pipefail' \
+      '' \
+      'echo "=== BEGIN MAKE ==="' \
+      'make -j"$(nproc)"' \
+      '' \
+      'echo "=== BEGIN MAKE INSTALL ==="' \
+      'make install' \
+    > /tmp/ffmpeg-make.sh && \
+    chmod +x /tmp/ffmpeg-make.sh && \
+    /bin/bash -eux /tmp/ffmpeg-make.sh 2>&1 | tee /build/ffmpeg-make-output.txt || true
+
+# If ffmpeg binary missing, dump logs and exit with error
+RUN if [ ! -f /usr/local/bin/ffmpeg ]; then \
+      echo "=== FFMPEG NOT CREATED ==="; \
+      echo "=== ffbuild/config.log (first 200 lines) ==="; \
+      sed -n '1,200p' ffbuild/config.log || true; \
+      echo "=== /build/ffmpeg-configure-output.txt (first 200 lines) ==="; \
+      sed -n '1,200p' /build/ffmpeg-configure-output.txt || true; \
+      echo "=== /build/ffmpeg-make-output.txt (first 200 lines) ==="; \
+      sed -n '1,200p' /build/ffmpeg-make-output.txt || true; \
+      echo "=== END of TROUBLESHOOTING ==="; \
+      exit 1; \
+    fi
+
+# verify static and strip
+RUN if ldd /usr/local/bin/ffmpeg 2>&1 | grep -q "not a dynamic executable"; then \
+      strip --strip-all /usr/local/bin/ffmpeg /usr/local/bin/ffprobe || true; \
+    else \
+      echo "ffmpeg is dynamically linked"; ldd /usr/local/bin/ffmpeg; exit 1; \
+    fi
+
+# Runtime image
+FROM --platform=linux/arm64 scratch AS runtime
+COPY --from=builder /usr/local/bin/ffmpeg /ffmpeg
+COPY --from=builder /usr/local/bin/ffprobe /ffprobe
+ENTRYPOINT ["/ffmpeg"]

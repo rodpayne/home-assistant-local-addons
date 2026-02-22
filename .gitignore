@@ -1,2 +1,4 @@
 doorbell_camera_processor/opt/ffmpeg/*
 !doorbell_camera_processor/opt/ffmpeg/.gitkeep
+build-rpi5-ffmpeg/output/*
+!build-rpi5-ffmpeg/output/.gitkeep
