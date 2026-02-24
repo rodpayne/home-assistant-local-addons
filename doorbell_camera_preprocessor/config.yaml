@@ -38,6 +38,7 @@ options:
     adjusted_path: "front_doorbell_adjusted"
     rtsp_port: 8554
   ffmpeg:
+    use_vendored_ffmpeg_if_available: true
     ffmpeg_has_hardware_access: false
     ffmpeg_has_reconnect_features: false
   crop:
@@ -61,6 +62,7 @@ schema:
     adjusted_path: str
     rtsp_port: int
   ffmpeg:
+    use_vendored_ffmpeg_if_available: bool
     ffmpeg_has_hardware_access: bool
     ffmpeg_has_reconnect_features: bool
   crop:

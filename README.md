@@ -19,3 +19,9 @@ A lightweight Home Assistant add‑on that measures outdoor brightness by sampli
 [Details](exterior_brightness_sensor/README.md)
 
 ---
+
+# Static FFmpeg optimized for RPi-5 (ARM64) - Experimental
+
+This static version of FFmpeg is optimized for the Doorbell Camera Preprocessor Add-on running on RPi-5 but may be useful in other contexts.
+
+[Details](build-rpi5-ffmpeg/README.md)

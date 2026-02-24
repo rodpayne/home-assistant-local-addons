@@ -54,17 +54,17 @@ REDACTED_URL=$(echo "$CAMERA_URL" | sed -E 's#(rtsp://[^:]+):[^@]+@#\1:*REDACTED
 sed "s|$CAMERA_URL|$REDACTED_URL|g" /etc/mediamtx.yml
 #cat /etc/mediamtx.yml
 
-echo "-----------------------------------------------------------"
-echo "[init] FFmpeg Version info:"
-ffmpeg -version | head -n 2
-USE_VENDOR="${USE_VENDOR:-false}"
-if [ "$USE_VENDOR" = "true" ]; then
-  echo "[init] Use vendored ffmpeg if present"
-else
-  echo "[init] Ignore vendored ffmpeg and use HA base ffmpeg"
-fi
-echo "[init] binary path: $(which ffmpeg)"
-echo "-----------------------------------------------------------"
+#echo "-----------------------------------------------------------"
+#echo "[init] FFmpeg Version info:"
+#ffmpeg -version | head -n 2
+#USE_VENDOR="${USE_VENDOR:-false}"
+#if [ "$USE_VENDOR" = "true" ]; then
+#  echo "[init] Use vendored ffmpeg if present"
+#else
+#  echo "[init] Ignore vendored ffmpeg and use HA base ffmpeg"
+#fi
+#echo "[init] binary path: $(which ffmpeg)"
+#echo "-----------------------------------------------------------"
 
 # Don't let a missing camera URL cause MediaMTX to fail silently
 if [ -z "$CAMERA_URL" ] || [ "$CAMERA_URL" = "null" ]; then

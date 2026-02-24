@@ -24,8 +24,8 @@ ffmpeg_exits="$(inc_ffmpeg_exits)"
 
 echo ""
 echo "--------------------------------------------------------"
-echo "[finish] ffmpeg run exited with code exit_code=$exit_code"
-echo "[finish] Total FFmpeg exits so far: $ffmpeg_exits"
+echo "[finish] ffmpeg service exited with code exit_code=$exit_code"
+echo "[finish] Total ffmpeg service exits so far: $ffmpeg_exits"
 echo "--------------------------------------------------------"
 
 #echo "ps aux | grep ffmpeg"
@@ -38,4 +38,3 @@ sleep 1
 #: > /run/ffmpeg.log
 
 exit 0
-
