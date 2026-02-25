@@ -22,19 +22,15 @@ inc_ffmpeg_exits() {
 
 ffmpeg_exits="$(inc_ffmpeg_exits)"
 
-echo ""
-echo "--------------------------------------------------------"
-echo "[finish] ffmpeg service exited with code exit_code=$exit_code"
+echo "--------------------------------------------------------↓"
+echo "[finish] FFmpeg service exited with code exit_code=$exit_code"
 echo "[finish] Total ffmpeg service exits so far: $ffmpeg_exits"
-echo "--------------------------------------------------------"
+echo "--------------------------------------------------------↑"
 
 #echo "ps aux | grep ffmpeg"
 #ps aux | grep ffmpeg
 
 # Prevent restart storms
 sleep 1
-
-# Clear log so watchdog starts fresh
-#: > /run/ffmpeg.log
 
 exit 0

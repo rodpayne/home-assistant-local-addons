@@ -30,13 +30,13 @@ TIMESTAMP_ENABLE=$(jq -r '.timestamp.enable_timestamp' "$CONFIG_PATH")
 
 RECONNECT_FEATURES=$(jq -r '.ffmpeg.ffmpeg_has_reconnect_features' "$CONFIG_PATH")  
 
-USE_VENDORED_FFMPEG=$(jq -r '.camera.use_vendored_ffmpeg_if_available // false' "$CONFIG_PATH")
+USE_VENDORED_FFMPEG=$(jq -r '.ffmpeg.use_vendored_ffmpeg_if_available // false' "$CONFIG_PATH")
 
 ###############################################
 # Wait for MediaMTX API
 ###############################################
 
-echo "[ffmpeg run] waiting for MediaMTX API..."
+echo "[ffmpeg run] Waiting for MediaMTX API..."
 until curl -fsS "http://127.0.0.1:${API_PORT}/v3/info" >/dev/null 2>&1; do
   echo "[ffmpeg run] MediaMTX API not ready, retrying..."
   sleep 0.5
@@ -44,6 +44,8 @@ done
 echo "[ffmpeg run] MediaMTX is ready."
 
 echo "-----------------------------------------------------------"
+
+echo "[ffmpeg run] use_vendored_ffmpeg_if_available=$USE_VENDORED_FFMPEG"
 
 FFMPEG_PATH=$(which ffmpeg)
 if  [ "$FFMPEG_PATH" = "/usr/local/bin/ffmpeg" ]; then
@@ -96,7 +98,7 @@ if [ "$TIMESTAMP_ENABLE" = "true" ]; then
 fi
 
 echo "--------------------------------------------------------"
-echo "[ffmpeg run] filter chain: $FILTERS"
+echo "[ffmpeg run] Filter chain: $FILTERS"
 echo "--------------------------------------------------------"
 
 ###############################################
@@ -110,19 +112,19 @@ mkdir -p /run
 # Wait for camera
 ###############################################
 
-echo "[ffmpeg run] checking camera $CAMERA_URL..."
+echo "[ffmpeg run] Checking camera $CAMERA_URL..."
 until ffprobe -rtsp_transport tcp -rw_timeout 5000000 \
   -v error -i "$CAMERA_URL" >/dev/null 2>&1; do
-  echo "[ffmpeg run] camera unreachable, retrying..."
+  echo "[ffmpeg run] Camera unreachable, retrying..."
   sleep 1
 done
-echo "[ffmpeg run] camera is ready"
+echo "[ffmpeg run] Camera is ready"
 
 ###############################################
 # Wait for MediaMTX API
 ###############################################
 
-echo "[ffmpeg run] waiting for MediaMTX API..."
+echo "[ffmpeg run] Waiting for MediaMTX API..."
 until curl -fsS "http://127.0.0.1:${API_PORT}/v3/info" >/dev/null 2>&1; do
   echo "[ffmpeg run] MediaMTX API not ready, retrying..."
   sleep 0.5
@@ -169,99 +171,72 @@ fi
 # TODO: - local restart loop for FFmpeg
 # TODO: - starting with exec and forcing restart of entire service
 
-# Redirect following output to the log file for watchdog monitor
-exec > >(tee -a "$FFMPEG_LOG_OUTPUT") 2>&1
+# append stdout and stderr to the log file for watchdog monitoring
+mkdir -p "$(dirname "$FFMPEG_LOG_OUTPUT")"
+exec >>"$FFMPEG_LOG_OUTPUT" 2>&1
+# from here on, all stdout/stderr goes into the file
 
 while true; do
     BITRATE_FILE="/run/ffmpeg-bitrate"
-    BITRATE=$(cat $BITRATE_FILE 2>/dev/null || echo "3500")
+    BITRATE=$(cat $BITRATE_FILE 2>/dev/null || echo "8000")
     BITRATE_2x=$((BITRATE * 2))
 
-#    echo "[ffmpeg run] starting encoder at ${BITRATE}k bitrate..."
-    echo "[ffmpeg run] starting encoder loop at ${BITRATE}k bitrate..."
+    now=$(date '+%Y/%m/%d %H:%M:%S')
+
+#    echo "[ffmpeg run] ---- $now ---- Starting encoder at ${BITRATE}k bitrate..."
+    echo "[ffmpeg run] ---- $now ---- Starting encoder loop at ${BITRATE}k bitrate..."
 
 # version from 2026.01.17, before the ffmpeg reconnect features were added:
+#$FFMPEG_PATH -hide_banner -rtsp_transport tcp \
+#    -i "$CAMERA_URL" \
+#      -an \
+#      -threads 2 \
+#      -vf "$FILTERS" \
+#      -vcodec libx264 -preset veryfast -tune zerolatency -pix_fmt yuv420p \
+#      \
+#      -crf 18 \
+#      -b:v ${BITRATE}k -maxrate ${BITRATE}k -bufsize ${BITRATE_2x}k \
+#      -profile:v high -level 4.2 \
+#      -g 30 -keyint_min 30 -sc_threshold 0 \
+#      -muxdelay 0 \
+#      -f mpegts "srt://127.0.0.1:8890?mode=caller&streamid=publish:$ADJ" \
+#    &
+
 $FFMPEG_PATH -hide_banner -rtsp_transport tcp \
-    -i "$CAMERA_URL" \
+      -fflags +genpts+discardcorrupt \
+      -use_wallclock_as_timestamps 1 \
+      -err_detect ignore_err \
+      -i "$CAMERA_URL" \
       -an \
       -threads 2 \
       -vf "$FILTERS" \
       -vcodec libx264 -preset veryfast -tune zerolatency -pix_fmt yuv420p \
-      \
       -crf 18 \
       -b:v ${BITRATE}k -maxrate ${BITRATE}k -bufsize ${BITRATE_2x}k \
-      -profile:v high -level 4.2 \
+      -profile:v baseline -level 3.1 \
+      -x264-params "ref=1:bframes=0:scenecut=0:keyint=${GOP:-30}:nal-hrd=cbr:vbv-maxrate=${BITRATE}:vbv-bufsize=${BITRATE_2x}" \
       -g 30 -keyint_min 30 -sc_threshold 0 \
       -muxdelay 0 \
-      -f mpegts "srt://127.0.0.1:8890?mode=caller&streamid=publish:$ADJ" \
-    &
-  # Save the PID so that we can restart FFmpeg without killing the service
-  ffpid=$!
-  echo "$ffpid" > "$FFMPEG_PIDFILE"
+      -f mpegts "srt://127.0.0.1:8890?mode=caller&streamid=publish:$ADJ&latency=200" \
+      &
 
-  # Wait until ffmpeg exits (crash or killed)
-  rc=0
-  wait "$ffpid" || rc=$?
-  ffpid=
+    # Save the PID so that we can restart FFmpeg without killing the service
+    ffpid=$!
+    echo "$ffpid" > "$FFMPEG_PIDFILE"
 
-  #  2>&1 | tee "$FFMPEG_LOG_OUTPUT"
+    # Wait until ffmpeg exits (crash or killed)
+    rc=0
+    wait "$ffpid" || rc=$?
+    ffpid=
 
-  ## version that works with older ffmpeg (e.g. in HA base image as of mid-2024):
-  #    exec ffmpeg -hide_banner \
-  #    -rtsp_transport tcp \
-  #    -rtsp_flags prefer_tcp \
-  #    -max_interleave_delta 0 \
-  #    -i "$CAMERA_URL" \
-  #    -an \
-  #    -threads 2 \
-  #    -vf "$FILTERS" \
-  #    -vcodec libx264 -x264opts asm=0 -preset veryfast -tune zerolatency -pix_fmt yuv420p \
-  #    -crf 18 \
-  #    -b:v ${BITRATE}k -maxrate ${BITRATE}k -bufsize ${BITRATE_2x}k \
-  #    -profile:v high -level 4.2 \
-  #    -g 30 -keyint_min 30 -sc_threshold 0 \
-  #    -muxdelay 0 \
-  #    -f mpegts \
-  #    "srt://127.0.0.1:8890?mode=caller&streamid=publish:$ADJ&timeout=5000&latency=50&linger=0&transtype=live" \
-  #    2>&1 | tee "$FFMPEG_LOG_OUTPUT"
-
-  ## version developed/tested with the static ffmpeg that was built:
-  #exec ffmpeg -hide_banner \
-  #    -rtsp_transport tcp \
-  #    -rtsp_flags prefer_tcp \
-  #    -max_interleave_delta 0 \
-  #    -probesize 50M \
-  #    -analyzeduration 10M \
-  #    -err_detect ignore_err \
-  #    -fflags +discardcorrupt \
-  #    -flags low_delay \
-  #    -flags2 +fast \
-  #    -use_wallclock_as_timestamps 1 \
-  #    "${RECONNECT_OPTS[@]}" \
-  #    -i "$CAMERA_URL" \
-  #    -an \
-  #    -threads 2 \
-  #    -vf "$FILTERS" \
-  #    -vcodec libx264 -x264opts asm=0 -preset veryfast -tune zerolatency -pix_fmt yuv420p \
-  #    -crf 18 \
-  #    -b:v ${BITRATE}k -maxrate ${BITRATE}k -bufsize ${BITRATE_2x}k \
-  #    -profile:v high -level 4.2 \
-  #    -g 30 -keyint_min 30 -sc_threshold 0 \
-  #    -muxdelay 0 \
-  #    -f mpegts \
-  #    "srt://127.0.0.1:8890?mode=caller&streamid=publish:$ADJ&timeout=5000&latency=50&linger=0&transtype=live" \
-  #  2>&1 | tee "$FFMPEG_LOG_OUTPUT"
-
-  #   "srt://127.0.0.1:8890?mode=caller&streamid=publish:front_doorbell_adjusted&transtype=live&latency=20&linger=0&timeout=2000"
-  #  "srt://127.0.0.1:8890?mode=caller&latency=20&linger=0&transtype=live&timeout=2000"
+    delay=1
 
     ffmpeg_exits="$(inc_ffmpeg_exits)"
-    echo ""
-    echo "--------------------------------------------------------"
-#    echo "[ffmpeg run] encoder exited with code $? — restarting in 5 seconds..."
-    echo "[ffmpeg run] encoder exited with code $rc — restarting in 5 seconds..."
+    echo "--------------------------------------------------------↓"
+#    echo "[ffmpeg run] Encoder exited with code $? — restarting in $delay second(s)..."
+    echo "[ffmpeg run] Encoder exited with code $rc — restarting in $delay second(s)..."
     echo "[ffmpeg run] Total FFmpeg exits so far: $ffmpeg_exits"
-    echo "--------------------------------------------------------"
+    echo "--------------------------------------------------------↑"
+    sleep "$delay"
     : > "$FFMPEG_LOG_OUTPUT"
-    sleep 5
 done

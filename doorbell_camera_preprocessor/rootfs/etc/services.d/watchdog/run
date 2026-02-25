@@ -5,12 +5,16 @@
 
 FFMPEG_LOG_OUTPUT="/run/ffmpeg.log"
 FFMPEG_EXITS_FILE="/run/ffmpeg_exits_file"
+BITRATE_FILE="/run/ffmpeg-bitrate"
 BITRATE_RESTART_FILE="/run/bitrate_restart_file"
 RESTART_TOTAL_FILE="/run/restart_total_file"
 SERVICE_DIR="/run/service/ffmpeg"
 TIMEOUT_FILE="/run/heartbeat_timeout"
 
 TIMESTAMP_FILE="/run/timestamp.txt"
+
+#: > "$FFMPEG_LOG_OUTPUT"
+
 
 # background loop for timestamp on video
 (
@@ -20,7 +24,13 @@ TIMESTAMP_FILE="/run/timestamp.txt"
     # Align to the middle of the next second to minimize jitter
     now=$(date +%s.%N)
     target=$(printf "%.3f" "$(echo "$now" | awk '{printf "%f", $1 + (0.5 - ($1 - int($1)))}')")
-    sleep "$(echo "$target - $now" | bc)"
+    diff=$(echo "$target - $now" | bc -l)
+    # format with 3 decimal places and ensure leading zero
+    printf -v diff '%.3f' "$diff"
+    if awk "BEGIN{exit !($diff>0.005)}"; then
+      #echo "Timestamp updater sleeping $diff seconds until $target (current time: $now)"
+      sleep "$diff"
+    fi
   done
 ) &
 TIMESTAMP_UPDATER_PID=$!
@@ -30,7 +40,8 @@ log() {
   echo "[WATCHDOG] $*"
 }
 
-log "Starting FFmpeg watchdog..."
+now=$(date '+%Y/%m/%d %H:%M:%S')
+log "---- $now ---- Starting FFmpeg watchdog..."
 
 get_bitrate_restarts() {
   if [ -f "$BITRATE_RESTART_FILE" ]; then
@@ -69,7 +80,6 @@ inc_total_restarts() {
   echo "$total" > "$RESTART_TOTAL_FILE"
   echo "$total"
 }
-
 
 # Find ffmpeg PIDs (may be more than one in weird states)
 get_ffmpeg_pids() {
@@ -111,12 +121,12 @@ restart_monitored_service() {
   rc=$?
 
   if [ "$rc" -eq 0 ]; then
-    log "ffmpeg terminated cleanly"
+    log "FFmpeg terminated cleanly"
   else
-    log "ffmpeg did not terminate cleanly (rc=$rc)"
+    log "FFmpeg did not terminate cleanly (rc=$rc)"
 
     if ffmpeg_in_d_state; then
-      log "CRITICAL: ffmpeg is in D-state (uninterruptible sleep)"
+      log "CRITICAL: FFmpeg is in D-state (uninterruptible sleep)"
       log "FALLBACK: Restarting entire ffmpeg service directory"
       s6-svc -d "$SERVICE_DIR"
       sleep 1
@@ -131,7 +141,7 @@ restart_monitored_service() {
   #ps aux | grep ffmpeg
 
   sleep 2
-  : > "$FFMPEG_LOG_OUTPUT"
+  #: > "$FFMPEG_LOG_OUTPUT"
 }
 
 soft_restart_ffmpeg() {
@@ -152,18 +162,38 @@ soft_restart_ffmpeg() {
 
   log "Soft restart initiated for ffmpeg PID: $pid"
   sleep 2
-  : > "$FFMPEG_LOG_OUTPUT"
+  #: > "$FFMPEG_LOG_OUTPUT"
   return 0
 }
+
+cpu() {
+  # First sample
+  read cpu user nice system idle iowait irq softirq steal guest < /proc/stat
+  total1=$((user + nice + system + idle + iowait + irq + softirq + steal))
+  idle1=$idle
+
+  sleep 1
+
+  # Second sample
+  read cpu user nice system idle iowait irq softirq steal guest < /proc/stat
+  total2=$((user + nice + system + idle + iowait + irq + softirq + steal))
+  idle2=$idle
+
+  # Calculate CPU %
+  echo "scale=2; 100 * ($total2 - $total1 - ($idle2 - $idle1)) / ($total2 - $total1)" | bc
+}
+
+# Get maximum bitrate passed from init script (defaults to 8000 if missing)
+MAX_BITRATE=$(cat $BITRATE_FILE 2>/dev/null || echo "8000")
 
 # Function to calculate target bitrate based on temperature with linear interpolation
 calc_target_bitrate() {
     local M="$1"   # millidegrees, e.g. 53200
 
-    local TmaxM=75000   # 75°C in millidegrees
-    local TminM=60000   # 60°C in millidegrees
-    local Bmin=2000     # kbps
-    local Bmax=3500     # kbps
+    local TmaxM=75000       # 75°C in millidegrees
+    local TminM=60000       # 60°C in millidegrees
+    local Bmin=1500         # kbps
+    local Bmax=$MAX_BITRATE # kbps
 
     # If above Tmax → minimum bitrate
     if [ "$M" -ge "$TmaxM" ]; then
@@ -189,6 +219,8 @@ calc_target_bitrate() {
 }
 
 log "Starting check for $SERVICE_DIR with FFMPEG_LOG_OUTPUT file $FFMPEG_LOG_OUTPUT and TIMEOUT_FILE $TIMEOUT_FILE"
+
+RUNNING_FRAME_COUNTER=0
 
 while true; do    # Outer loop to handle restarts
 
@@ -217,22 +249,6 @@ while true; do    # Outer loop to handle restarts
     sleep 1
   done
 
-  if [ -f "$FFMPEG_LOG_OUTPUT" ]; then
-    # Wait for first frame to appear
-    log "Waiting for first frame in FFMPEG_LOG_OUTPUT..." 
-    while ! grep -q "frame=" "$FFMPEG_LOG_OUTPUT" 2>/dev/null; do
-        sleep 1
-    done
-    echo ""   # Blank line for better visibility - ffmpeg log is now very dense
-    log "First frame detected — active monitoring begins."
-  else
-    log "--------------------------------------------------------"
-    log "FAIL: FFMPEG_LOG_OUTPUT file missing after startup grace (${startup_grace}s)"
-    restart_monitored_service
-    log "--------------------------------------------------------"
-    continue  # Restart outer loop to wait for service to be supervised again
-  fi
-
   # Wait (briefly) until monitored service is "up"
   #   -u waits until service is up; -t is milliseconds.
   #   [5](https://skarnet.org/software/s6/s6-svwait.html)
@@ -240,10 +256,6 @@ while true; do    # Outer loop to handle restarts
 
   #---------------------------------------------------------
   
-  BITRATE_FILE="/run/ffmpeg-bitrate"
-  # Ensure the file exists with a default value
-  [ -f "$BITRATE_FILE" ] || echo "3500" > "$BITRATE_FILE"
-
   OK_INTERVAL=300  # Wall-clock divider every 5 minutes
 
   # --- Compute next wall-clock boundary ---
@@ -253,10 +265,35 @@ while true; do    # Outer loop to handle restarts
   LAST_FRAME=0
   STUCK=0
 
-  while true; do
-      date '+%Y-%m-%d %H:%M:%S' > /run/timestamp.txt
+  LAST_LINE_HAD_FRAME=0
 
-      FRAME=$(grep -o "frame=[[:space:]]*[0-9]*" $FFMPEG_LOG_OUTPUT | tail -n1 | awk -F= '{print $2}' | tr -d ' ')
+  log "Active monitoring begins."
+
+  # follow lines, handle rotation, force line buffering
+  stdbuf -oL tail -F "$FFMPEG_LOG_OUTPUT" \
+    | tr '\r' '\n' \
+    | while IFS= read -r line; do
+#        printf '%s\n' "[ffmpeg log] $line"
+#      done
+#
+#  while true; do
+#      date '+%Y-%m-%d %H:%M:%S' > /run/timestamp.txt
+
+#      FRAME=$(grep -o "frame=[[:space:]]*[0-9]*" $FFMPEG_LOG_OUTPUT | tail -n1 | awk -F= '{print $2}' | tr -d ' ')
+
+      FRAME=$(printf '%s' "$line" | sed -n 's/.*frame=[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+      # FRAME will be empty if no match
+      if [ ! "$FRAME" ]; then
+        printf '%s\n' "[ffmpeg log] $line"
+        LAST_LINE_HAD_FRAME="false"
+        continue
+      else
+        if [ "$LAST_LINE_HAD_FRAME" = "false" ]; then
+          printf '%s\n' "[ffmpeg log] $line"
+        fi
+        LAST_LINE_HAD_FRAME="true"
+        RUNNING_FRAME_COUNTER=$((RUNNING_FRAME_COUNTER+1))
+      fi 
 
       NOW=$(date +%s)
       # If we crossed the boundary (or multiple, if stalled), emit dividers
@@ -267,20 +304,27 @@ while true; do    # Outer loop to handle restarts
         # --- Emit a divider with timestamp and diagnostics every OK_INTERVAL seconds
 
         while [ "$NOW" -ge "$next_ok" ]; do
+          printf '%s\n' "[ffmpeg log] $line"
+
           total="$(get_total_restarts)"
           bitrate_total="$(get_bitrate_restarts)"
           ffmpeg_exits="$(get_ffmpeg_exits)"
-          log "---- $(date -d "@$next_ok" '+%Y-%m-%d %H:%M:%S %Z') ---- Total restarts: ${total}; Bitrate restarts: ${bitrate_total}; FFMPEG exits: ${ffmpeg_exits}; Current frame: $FRAME; Last frame: $LAST_FRAME"
+          log "---- $(date -d "@$next_ok" '+%Y-%m-%d %H:%M:%S %Z') ---- Service restarts: ${total}; Bitrate restarts: ${bitrate_total}; FFMPEG exits: ${ffmpeg_exits}; Frame count: ${RUNNING_FRAME_COUNTER}; Current frame: $FRAME"
           next_ok=$(( next_ok + OK_INTERVAL ))
+          RUNNING_FRAME_COUNTER=0
         done
 
         # --- Thermal check and bitrate adjustment (activated by FFmpeg restart)
 
         # Get the active bitrate from the file
-        BITRATE=$(cat $BITRATE_FILE 2>/dev/null || echo "3500")
+        BITRATE=$(cat $BITRATE_FILE 2>/dev/null || echo $MAX_BITRATE)
 
         # Read raw CPU temp (millidegrees)
         TEMP=$(cat /sys/class/thermal/thermal_zone0/temp)
+
+        # Get CPU usage percentage
+        #CPU=$(cpu)
+        #log "CPU usage: ${CPU}%"
 
         # Shift previous raw readings
         R3=$R2
@@ -300,22 +344,21 @@ while true; do    # Outer loop to handle restarts
         # Compute target bitrate from averaged millidegrees
         target="$(calc_target_bitrate "$AVG_RAW")"
 
-        # Absolute difference
-        diff=$(( target > BITRATE ? target - BITRATE : BITRATE - target ))
+        diff=$(($target - $BITRATE))
 
         # Convert millidegrees to °C for logs only
         C_DISPLAY=$(awk -v r="$AVG_RAW" 'BEGIN { printf "%.1f", r / 1000 }')
 
-        if [ "$diff" -gt 100 ]; then
+        if [ "$diff" -gt 200 -o "$diff" -lt -100 ]; then
             bitrate_total="$(inc_bitrate_restarts)"
-            log "--------------------------------------------------------"
-            log "Thermal adjust: ${C_DISPLAY}°C → bitrate ${BITRATE}k → ${target}k"
+            log "--------------------------------------------------------↓"
+            log "Thermal adjust: ${C_DISPLAY}°C → Bitrate limit ${BITRATE}k → ${target}k"
             echo "$target" > "$BITRATE_FILE"
             soft_restart_ffmpeg
-            log "--------------------------------------------------------"
+            log "--------------------------------------------------------↑"
             continue 2
         else
-            log "Temperature: ${C_DISPLAY}°C, bitrate: ${BITRATE}k"
+            log "Temperature: ${C_DISPLAY}°C, Bitrate limit: ${BITRATE}k"
         fi
       fi
 
@@ -333,17 +376,16 @@ while true; do    # Outer loop to handle restarts
       fi
 
       if [ "$STUCK" -ge 6 ]; then
-          echo ""   # Blank line for better visibility - ffmpeg log is very dense
-          log "--------------------------------------------------------"
+          log "--------------------------------------------------------↓"
           log "FFmpeg frozen on frame $FRAME — restarting..."
           restart_monitored_service
           STUCK=0
-          log "--------------------------------------------------------"
+          log "--------------------------------------------------------↑"
           continue 2  # Restart outer loop (which waits for service supervision again)
       fi
 
       LAST_FRAME=$FRAME
 
-      sleep 5
+  #    sleep 5
   done
 done

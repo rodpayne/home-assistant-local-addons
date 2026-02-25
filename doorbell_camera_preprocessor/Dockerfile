@@ -31,6 +31,7 @@ ENV API_PORT="${API_PORT}"
 RUN apk update && apk add --no-cache \
     ffmpeg \
     ca-certificates \
+    coreutils \
     ttf-dejavu \
     jq \
     curl \

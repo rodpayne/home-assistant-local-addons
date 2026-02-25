@@ -12,11 +12,13 @@ set -o pipefail
 # Start MediaMTX
 ###############################################
 
+now=$(date '+%Y/%m/%d %H:%M:%S')
+
 # Prefer /usr/local/bin if present
 if [ -x /usr/local/bin/mediamtx ]; then
-  echo "[mediamtx run] starting using /usr/local/bin/mediamtx"
+  echo "[mediamtx run] ---- $now ---- Starting MediaMtx using /usr/local/bin/mediamtx"
   exec /usr/local/bin/mediamtx /etc/mediamtx.yml
 else
-  echo "[mediamtx run] starting using /usr/bin/mediamtx"
+  echo "[mediamtx run] ---- $now ---- Starting MediaMtx using /usr/bin/mediamtx"
   exec /usr/bin/mediamtx /etc/mediamtx.yml
 fi

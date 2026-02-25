@@ -3,7 +3,7 @@ set -e
 
 echo "==========================================================="
 echo "Doorbell Camera Preprocessor starting (version ${ADDON_VERSION})"
-echo "-----------------------------------------------------------"
+echo "-----------------------------------------------------------↓"
 echo "[init] MediaMTX Version:"
 mediamtx --version 2>/dev/null || echo "mediamtx version not available"
 
@@ -12,7 +12,7 @@ CONFIG_PATH=/data/options.json
 TIMESTAMP_FILE="/run/timestamp.txt"
 echo 'Starting...' > "$TIMESTAMP_FILE" # Ensure timestamp file exists at startup
 
-echo "-----------------------------------------------------------"
+echo "-----------------------------------------------------------↑"
 echo "[init] Generating MediaMTX configuration..."
 
 if [ ! -f "$CONFIG_PATH" ]; then
@@ -23,9 +23,16 @@ fi
 
 API_PORT=$(jq -r '.api_port // 9997' "$CONFIG_PATH")
 CAMERA_URL=$(jq -r '.camera.camera_url' "$CONFIG_PATH")
-ORIG=$(jq -r '.camera.original_path' "$CONFIG_PATH")
-ADJ=$(jq -r '.camera.adjusted_path' "$CONFIG_PATH")
-RTSP_PORT=$(jq -r '.camera.rtsp_port' "$CONFIG_PATH")
+ORIG=$(jq -r '.camera.original_path // "original"' "$CONFIG_PATH")
+ADJ=$(jq -r '.camera.adjusted_path // "adjusted"' "$CONFIG_PATH")
+RTSP_PORT=$(jq -r '.camera.rtsp_port // 8554' "$CONFIG_PATH")
+MAX_BITRATE=$(jq -r '.ffmpeg.ffmpeg_maximum_bitrate // 8000' "$CONFIG_PATH")
+
+# Don't let a missing camera URL cause MediaMTX to fail silently
+if [ -z "$CAMERA_URL" ] || [ "$CAMERA_URL" = "null" ]; then
+  echo "[init] ERROR: camera_url is missing in options."
+  exit 1
+fi
 
 cat <<EOC >/etc/mediamtx.yml
 logLevel: info
@@ -49,25 +56,36 @@ paths:
   "${ADJ}": {}
 EOC
 
+echo "-----------------------------------------------------------↓"
 echo "[init] Generated /etc/mediamtx.yml:"
 REDACTED_URL=$(echo "$CAMERA_URL" | sed -E 's#(rtsp://[^:]+):[^@]+@#\1:*REDACTED*@#')
 sed "s|$CAMERA_URL|$REDACTED_URL|g" /etc/mediamtx.yml
 #cat /etc/mediamtx.yml
+echo "-----------------------------------------------------------↑"
 
-#echo "-----------------------------------------------------------"
-#echo "[init] FFmpeg Version info:"
-#ffmpeg -version | head -n 2
-#USE_VENDOR="${USE_VENDOR:-false}"
-#if [ "$USE_VENDOR" = "true" ]; then
-#  echo "[init] Use vendored ffmpeg if present"
-#else
-#  echo "[init] Ignore vendored ffmpeg and use HA base ffmpeg"
-#fi
-#echo "[init] binary path: $(which ffmpeg)"
-#echo "-----------------------------------------------------------"
+BITRATE_FILE="/run/ffmpeg-bitrate"                # current bitrate → ffmpeg
+BITRATE_RESTART_FILE="/run/bitrate_restart_file"  # ffmpeg restarts count due to bitrate change
+FFMPEG_LOG_OUTPUT="/run/ffmpeg.log"               # ffmpeg log output → watchdog
+FFMPEG_EXITS_FILE="/run/ffmpeg_exits_file"        # ffmpeg exit count
+RESTART_TOTAL_FILE="/run/restart_total_file"      # ffmpeg total restarts count
+SERVICE_DIR="/run/service/ffmpeg"                 # ffmpeg s6 created service directory
+TIMEOUT_FILE="/run/heartbeat_timeout"
+TIMESTAMP_FILE="/run/timestamp.txt"               # timestamp for ffmpeg overlay filter
 
-# Don't let a missing camera URL cause MediaMTX to fail silently
-if [ -z "$CAMERA_URL" ] || [ "$CAMERA_URL" = "null" ]; then
-  echo "[init] ERROR: camera_url is missing in options."
-  exit 1
-fi
+# Create necessary directories and files
+mkdir -p "$(dirname "$FFMPEG_LOG_OUTPUT")"
+touch "$FFMPEG_LOG_OUTPUT"
+
+# Ensure bitrate file exists and initially set to max bitrate
+echo "$MAX_BITRATE" > "$BITRATE_FILE"
+
+# Initialize restart and exit counting files
+echo "0" > "$BITRATE_RESTART_FILE"
+echo "0" > "$FFMPEG_EXITS_FILE"
+echo "0" > "$RESTART_TOTAL_FILE"
+
+# Set initial heartbeat timeout to 120 seconds
+echo 120 > "$TIMEOUT_FILE"
+
+# Initialize timestamp file
+date '+%Y-%m-%d %H:%M:%S' > "$TIMESTAMP_FILE"
