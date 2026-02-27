@@ -11,8 +11,11 @@ TIMESTAMP_FILE="/run/timestamp.txt"
 API_PORT="${API_PORT:-9997}"
 CONFIG_PATH=/data/options.json
 
+#CAMERA_URL=$(jq -r '.camera.camera_url' "$CONFIG_PATH")
+ORIG=$(jq -r '.camera.original_path // "original"' "$CONFIG_PATH")
 RTSP_PORT=$(jq -r '.camera.rtsp_port' "$CONFIG_PATH")
-CAMERA_URL=$(jq -r '.camera.camera_url' "$CONFIG_PATH")
+CAMERA_URL="rtsp://172.19.54.77:$RTSP_PORT/$ORIG"
+
 ADJ=$(jq -r '.camera.adjusted_path' "$CONFIG_PATH")
 
 CROP_W=$(jq -r '.crop.crop_width' "$CONFIG_PATH")
@@ -68,8 +71,8 @@ sleep 1
 # TODO: Service exits with code 141 → [finish] → restart from beginning → repeat 4x to 15x
 #sleep 30
 
-echo "[ffmpeg run] FFmpeg Version info for $FFMPEG_PATH:"
-$FFMPEG_PATH -version | head -n 2
+#echo "[ffmpeg run] FFmpeg Version info for $FFMPEG_PATH:"
+#$FFMPEG_PATH -version | head -n 2
 
 echo "-----------------------------------------------------------"
 
@@ -97,9 +100,9 @@ if [ "$TIMESTAMP_ENABLE" = "true" ]; then
   FILTERS="${FILTERS}:x=w-tw-40:y=h-th-30"
 fi
 
-echo "--------------------------------------------------------"
+echo "--------------------------------------------------------↓"
 echo "[ffmpeg run] Filter chain: $FILTERS"
-echo "--------------------------------------------------------"
+echo "--------------------------------------------------------↑"
 
 ###############################################
 # Prepare log file
@@ -107,18 +110,6 @@ echo "--------------------------------------------------------"
 
 mkdir -p /run
 : > "$FFMPEG_LOG_OUTPUT"
-
-###############################################
-# Wait for camera
-###############################################
-
-echo "[ffmpeg run] Checking camera $CAMERA_URL..."
-until ffprobe -rtsp_transport tcp -rw_timeout 5000000 \
-  -v error -i "$CAMERA_URL" >/dev/null 2>&1; do
-  echo "[ffmpeg run] Camera unreachable, retrying..."
-  sleep 1
-done
-echo "[ffmpeg run] Camera is ready"
 
 ###############################################
 # Wait for MediaMTX API
@@ -130,6 +121,20 @@ until curl -fsS "http://127.0.0.1:${API_PORT}/v3/info" >/dev/null 2>&1; do
   sleep 0.5
 done
 echo "[ffmpeg run] MediaMTX is ready."
+
+###############################################
+# Wait for MediaMTX camera to be ready
+###############################################
+
+echo "--------------------------------------------------------↓"
+echo "[ffmpeg run] Checking camera $CAMERA_URL..."
+until ffprobe -rtsp_transport tcp -rw_timeout 5000000 \
+  -v error -i "$CAMERA_URL" >/dev/null 2>&1; do
+  echo "[ffmpeg run] Camera unreachable, retrying..."
+  sleep 1
+done
+echo "[ffmpeg run] Camera is ready"
+echo "--------------------------------------------------------↑"
 
 FFMPEG_EXITS_FILE="/run/ffmpeg_exits_file"
 
@@ -167,10 +172,6 @@ fi
 # Supervised FFmpeg loop
 ###############################################
 
-# TODO: *Determine which is better* 
-# TODO: - local restart loop for FFmpeg
-# TODO: - starting with exec and forcing restart of entire service
-
 # append stdout and stderr to the log file for watchdog monitoring
 mkdir -p "$(dirname "$FFMPEG_LOG_OUTPUT")"
 exec >>"$FFMPEG_LOG_OUTPUT" 2>&1
@@ -202,22 +203,26 @@ while true; do
 #      -f mpegts "srt://127.0.0.1:8890?mode=caller&streamid=publish:$ADJ" \
 #    &
 
+# rtsp://172.19.54.77:8854/front_doorbell_original
+# -i "$CAMERA_URL"
+
+GOP=8
 $FFMPEG_PATH -hide_banner -rtsp_transport tcp \
       -fflags +genpts+discardcorrupt \
       -use_wallclock_as_timestamps 1 \
       -err_detect ignore_err \
-      -i "$CAMERA_URL" \
+      -i "rtsp://172.19.54.77:8854/front_doorbell_original" \
       -an \
       -threads 2 \
       -vf "$FILTERS" \
       -vcodec libx264 -preset veryfast -tune zerolatency -pix_fmt yuv420p \
-      -crf 18 \
+      \
       -b:v ${BITRATE}k -maxrate ${BITRATE}k -bufsize ${BITRATE_2x}k \
       -profile:v baseline -level 3.1 \
-      -x264-params "ref=1:bframes=0:scenecut=0:keyint=${GOP:-30}:nal-hrd=cbr:vbv-maxrate=${BITRATE}:vbv-bufsize=${BITRATE_2x}" \
-      -g 30 -keyint_min 30 -sc_threshold 0 \
-      -muxdelay 0 \
-      -f mpegts "srt://127.0.0.1:8890?mode=caller&streamid=publish:$ADJ&latency=200" \
+      -x264-params "ref=1:bframes=0:scenecut=0:keyint=${GOP:-30}:min-keyint=${GOP:-30}:nal-hrd=cbr:vbv-maxrate=${BITRATE}:vbv-bufsize=${BITRATE_2x}" \
+      -g ${GOP:-30} -keyint_min ${GOP:-30} -sc_threshold 0 \
+      -muxpreload 0 -muxdelay 0 \
+      -f mpegts "srt://127.0.0.1:8890?mode=caller&streamid=publish:$ADJ&latency=100&pkt_size=1316" \
       &
 
     # Save the PID so that we can restart FFmpeg without killing the service
@@ -233,10 +238,10 @@ $FFMPEG_PATH -hide_banner -rtsp_transport tcp \
 
     ffmpeg_exits="$(inc_ffmpeg_exits)"
     echo "--------------------------------------------------------↓"
-#    echo "[ffmpeg run] Encoder exited with code $? — restarting in $delay second(s)..."
     echo "[ffmpeg run] Encoder exited with code $rc — restarting in $delay second(s)..."
     echo "[ffmpeg run] Total FFmpeg exits so far: $ffmpeg_exits"
     echo "--------------------------------------------------------↑"
+
     sleep "$delay"
     : > "$FFMPEG_LOG_OUTPUT"
 done

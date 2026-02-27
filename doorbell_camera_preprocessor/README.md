@@ -35,6 +35,7 @@ Sample before and after images:
   - `/etc/cont-init.d/00-generate-config` writes MediaMTX config dynamically 
   - `/etc/services.d/ffmpeg/run` builds FFmpeg filter chain dynamically
 - **Automatic adjustment of bitrate to reduce load as CPU temperature increases**
+  - (CPU temperature is used as a proxy for the system processing load.)
 
 ## Configuration
 
@@ -135,10 +136,22 @@ Check the Add-on Log for errors and restarts.
 - Ensure FFmpeg is successfully pushing to it  
 - Check logs for `publish` events  
 
+### MediaMTX messages ###
+- `2026/02/26 14:50:55 WAR [RTSP] [session 270f9d7a] reader is too slow, discarding 206 frames`
+  - Probably indicates that FFmpeg is receiving frames faster that it can handle.
+  - Doesn't seem to hurt anything, but I set my camera to 10 or 12 Hz and the message goes away.
+
+### Restarts ###
+- `[ffmpeg log] [ffmpeg run] Encoder exited with code 135 — restarting in 1 second(s)...`
+  - This typically happens after a Bus Error (core dumped) message is recorded.
+  - `[ffmpeg log] ./run: line 237: 180412 Bus error (core dumped) $FFMPEG_PATH`
+  - If you figure out what causes this, please let me know.
+
 ## Development Notes
 
 This add-on was developed on a Reolink Video Doorbell (D340W).
-Other cameras may need to have different configuration parameters set. 
+Other cameras may need to have different lens correction parameters or FFmpeg configuration options set.
+Some accelleration parameters are also optimized for RPi-5. 
 
 <details>
   <summary>Click for More Details</summary>
@@ -198,16 +211,16 @@ Three supervised services start:
 - `/etc/services.d/watchdog/run`
 
 ### 3. FFmpeg Filterchain and Pipeline (services.d/ffmpeg)
-FFmpeg ingests your camera stream and publishes an SRT stream to MediaMTX which then publishes a stable RTSP stream for external consumption.
+FFmpeg ingests the `<original_path>` stream from MediaMTX and publishes an SRT stream to MediaMTX which then publishes a stable RTSP stream to `<adjusted_path>` for external consumption.
 
 FFmpeg is wrapped in a supervision loop:
 
 - The log file /run/ffmpeg.log is truncated at each restart.
-- The script waits for:
-  - the camera to become reachable
+- The script first waits for:
   - the MediaMTX API to become ready
+  - the MediaMTX camera stream to become reachable
 - FFmpeg is launched with the configured filter chain.
-- If FFmpeg exits for any reason, it restarts automatically.
+- If FFmpeg exits for any reason, it is restarted automatically.
 
 Example filterchain:
 
@@ -246,6 +259,11 @@ MediaMTX serves the processed stream at:
 ```
 rtsp://<addon-ip>:<rtsp_port>/<adjusted_path>
 ```
+And the original stream at:
+
+```
+rtsp://<addon-ip>:<rtsp_port>/<original_path>
+```
 
 THese streams can be directed into:
 
@@ -271,7 +289,8 @@ This protects against camera firmware bugs and RTSP stalls that do not trigger F
 
 - The add-on intentionally avoids s6-rc complexity.
 - The legacy services.d model is used for clarity and reliability.
-- FFmpeg supervision is handled entirely within the service directory.
+- FFmpeg supervision is handled by a loop within the `ffmpeg` service (for quick, "soft" restarts) and by the s6 service directory (for "hard" restarts).
+- Many commentaries recommend doing a simple `exec` of FFmpeg at the end of the run script and then depending entirely on the s6 supervision for restarts, but, by sad experience, this has been found to have its own problems.
 - The watchdog is essential for real-world camera stability.
 
 </details>

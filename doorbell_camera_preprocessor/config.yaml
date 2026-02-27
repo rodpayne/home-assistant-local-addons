@@ -16,11 +16,11 @@ build:
     aarch64: ghcr.io/home-assistant/aarch64-base:3.19
   args:
     BUILD_FROM: ghcr.io/home-assistant/aarch64-base:3.19
-    BUILD_VERSION: "2026.02.24"
+    BUILD_VERSION: "2026.02.26"
     USE_VENDOR: "true"   # Set to "true" to use vendored ffmpeg if present
     #                    # Set to "false" to ignore and use HA base ffmpeg
 
-version: "2026.02.24"
+version: "2026.02.26"
 startup: services
 init: false
 boot: auto
@@ -65,7 +65,7 @@ schema:
   ffmpeg:
     use_vendored_ffmpeg_if_available: bool
     ffmpeg_has_hardware_access: bool
-    ffmpeg_has_reconnect_features: 
+    ffmpeg_has_reconnect_features: bool
     ffmpeg_maximum_bitrate: int
   crop:
     crop_width: int

@@ -5,35 +5,21 @@
 
 FFMPEG_LOG_OUTPUT="/run/ffmpeg.log"
 FFMPEG_EXITS_FILE="/run/ffmpeg_exits_file"
+FFMPEG_SERVICE_EXITS_FILE="/run/ffmpeg_service_exits_file"
 BITRATE_FILE="/run/ffmpeg-bitrate"
 BITRATE_RESTART_FILE="/run/bitrate_restart_file"
 RESTART_TOTAL_FILE="/run/restart_total_file"
 SERVICE_DIR="/run/service/ffmpeg"
-TIMEOUT_FILE="/run/heartbeat_timeout"
-
+HEARTBEAT_TIMEOUT_FILE="/run/heartbeat_timeout"
 TIMESTAMP_FILE="/run/timestamp.txt"
 
-#: > "$FFMPEG_LOG_OUTPUT"
+# Get heartbeat timeout seconds from initialization (defaults to 120 if missing)
+HEARTBEAT_TIMEOUT_SECONDS="$(cat "$HEARTBEAT_TIMEOUT_FILE" 2>/dev/null || echo 120)"
 
-
-# background loop for timestamp on video
-(
-  while true; do
-    date '+%Y-%m-%d %H:%M:%S' > "$TIMESTAMP_FILE"
-    sleep 0.5
-    # Align to the middle of the next second to minimize jitter
-    now=$(date +%s.%N)
-    target=$(printf "%.3f" "$(echo "$now" | awk '{printf "%f", $1 + (0.5 - ($1 - int($1)))}')")
-    diff=$(echo "$target - $now" | bc -l)
-    # format with 3 decimal places and ensure leading zero
-    printf -v diff '%.3f' "$diff"
-    if awk "BEGIN{exit !($diff>0.005)}"; then
-      #echo "Timestamp updater sleeping $diff seconds until $target (current time: $now)"
-      sleep "$diff"
-    fi
-  done
-) &
-TIMESTAMP_UPDATER_PID=$!
+# Compute grace = clamp(HEARTBEAT_TIMEOUT_SECONDS/2, min=30, max=HEARTBEAT_TIMEOUT_SECONDS)
+STARTUP_GRACE=$(( HEARTBEAT_TIMEOUT_SECONDS / 2 ))
+if [ "$STARTUP_GRACE" -lt 30 ]; then STARTUP_GRACE=30; fi
+if [ "$STARTUP_GRACE" -gt "$HEARTBEAT_TIMEOUT_SECONDS" ]; then STARTUP_GRACE="$HEARTBEAT_TIMEOUT_SECONDS"; fi
 
 log() {
   # Goes to service stdout -> container/add-on logs
@@ -137,12 +123,28 @@ restart_monitored_service() {
     fi
   fi
 
-  #echo "ps aux | grep ffmpeg"
-  #ps aux | grep ffmpeg
-
   sleep 2
-  #: > "$FFMPEG_LOG_OUTPUT"
 }
+
+###############################################
+# background loop for timestamp on video
+###############################################
+(
+  while true; do
+    date '+%Y-%m-%d %H:%M:%S' > "$TIMESTAMP_FILE"
+    sleep 0.5
+    # Align to the middle of the next second to minimize jitter
+    now=$(date +%s.%N)
+    target=$(printf "%.3f" "$(echo "$now" | awk '{printf "%f", $1 + (0.5 - ($1 - int($1)))}')")
+    diff=$(echo "$target - $now" | bc -l)
+    # format with 3 decimal places and ensure leading zero
+    printf -v diff '%.3f' "$diff"
+    if awk "BEGIN{exit !($diff>0.005)}"; then
+      sleep "$diff"
+    fi
+  done
+) &
+TIMESTAMP_UPDATER_PID=$!
 
 soft_restart_ffmpeg() {
   log "Soft restart: sending SIGTERM to ffmpeg"
@@ -162,11 +164,10 @@ soft_restart_ffmpeg() {
 
   log "Soft restart initiated for ffmpeg PID: $pid"
   sleep 2
-  #: > "$FFMPEG_LOG_OUTPUT"
   return 0
 }
 
-cpu() {
+cpu_percentage() {
   # First sample
   read cpu user nice system idle iowait irq softirq steal guest < /proc/stat
   total1=$((user + nice + system + idle + iowait + irq + softirq + steal))
@@ -180,7 +181,7 @@ cpu() {
   idle2=$idle
 
   # Calculate CPU %
-  echo "scale=2; 100 * ($total2 - $total1 - ($idle2 - $idle1)) / ($total2 - $total1)" | bc
+  echo "scale=0; 100 * ($total2 - $total1 - ($idle2 - $idle1)) / ($total2 - $total1)" | bc
 }
 
 # Get maximum bitrate passed from init script (defaults to 8000 if missing)
@@ -218,8 +219,68 @@ calc_target_bitrate() {
     echo "$bitrate"
 }
 
-log "Starting check for $SERVICE_DIR with FFMPEG_LOG_OUTPUT file $FFMPEG_LOG_OUTPUT and TIMEOUT_FILE $TIMEOUT_FILE"
+# --- Provide starting bitrate for this run of the service
 
+# Read raw CPU temp (millidegrees)
+temp=$(cat /sys/class/thermal/thermal_zone0/temp)
+# Compute target bitrate from averaged temp millidegrees
+BITRATE="$(calc_target_bitrate "$temp")"
+echo "$BITRATE" > "$BITRATE_FILE"
+
+# This is a best-effort attempt to reduce bitrate if we detect high temperature
+adjust_bitrate_based_on_temperature() {
+        # Get the active bitrate from the file
+        declare -g BITRATE=$(cat $BITRATE_FILE 2>/dev/null || echo $MAX_BITRATE)
+
+        # Get CPU usage percentage
+        #cpu=$(cpu_percentage)
+        #log "Total CPU usage: ${cpu}%"
+
+        # TODO: Consider using CPU usage as an additional factor for bitrate adjustment.
+
+        # Read raw CPU temp (millidegrees)
+        temp=$(cat /sys/class/thermal/thermal_zone0/temp)
+
+        # Compute temp rolling average (millidegrees)
+        declare -g R3=$R2
+        declare -g R2=$R1
+        declare -g R1=$temp
+        avg_raw_temp=$(awk -v a="$R1" -v b="$R2" -v c="$R3" '
+            BEGIN {
+                count = 0; sum = 0;
+                if (a != "") { sum += a; count++ }
+                if (b != "") { sum += b; count++ }
+                if (c != "") { sum += c; count++ }
+                if (count > 0) printf "%.0f", sum / count;
+            }')
+
+        # Compute target bitrate from averaged temp millidegrees
+        target="$(calc_target_bitrate "$avg_raw_temp")"
+
+        diff=$(($target - $BITRATE))
+
+        # Convert millidegrees to °C for logs only
+        C_DISPLAY=$(awk -v r="$avg_raw_temp" 'BEGIN { printf "%.1f", r / 1000 }')
+
+        # Make it easier to reduce the bitrate than to increase (to reduce bounce)
+        if (( diff > 250 || diff < -100 || ( diff > 0 && target == MAX_BITRATE ))); then
+            bitrate_total="$(inc_bitrate_restarts)"
+            log "--------------------------------------------------------↓"
+            log "Thermal adjust: ${C_DISPLAY}°C → Bitrate limit ${BITRATE}k → ${target}k (${diff}k)"
+            echo "$target" > "$BITRATE_FILE"
+            soft_restart_ffmpeg
+            log "--------------------------------------------------------↑"
+            return 1
+        else
+            log "Temperature: ${C_DISPLAY}°C, Bitrate limit: ${BITRATE}k (${diff}k)"
+        fi
+        return 0
+}
+
+log "Starting check for $SERVICE_DIR with FFMPEG_LOG_OUTPUT file $FFMPEG_LOG_OUTPUT"
+
+NOW=$(date +%s)
+LAST_FRAME_RECEIVED_TIME=$NOW
 RUNNING_FRAME_COUNTER=0
 
 while true; do    # Outer loop to handle restarts
@@ -233,18 +294,9 @@ while true; do    # Outer loop to handle restarts
   #   [1](https://pkgs.alpinelinux.org/package/edge/main/armv7/s6-portable-utils)
   s6-svwait -u -t 5000 "$SERVICE_DIR" >/dev/null 2>&1 || true
 
-  # --- Dynamic startup grace based on timeout ---
-  # If timeout file isn't ready yet, fall back to a safe default
-  timeout="$(cat "$TIMEOUT_FILE" 2>/dev/null || echo 120)"
+  log "Waiting for initial FFMPEG_LOG_OUTPUT (${STARTUP_GRACE}s grace)..."
 
-  # Compute grace = clamp(timeout/2, min=30, max=timeout)
-  startup_grace=$(( timeout / 2 ))
-  if [ "$startup_grace" -lt 30 ]; then startup_grace=30; fi
-  if [ "$startup_grace" -gt "$timeout" ]; then startup_grace="$timeout"; fi
-
-  log "Waiting for initial FFMPEG_LOG_OUTPUT (${startup_grace}s grace, timeout=${timeout}s)..."
-
-  grace_deadline=$(( $(date +%s) + startup_grace ))
+  grace_deadline=$(( $(date +%s) + STARTUP_GRACE ))
   while [ ! -f "$FFMPEG_LOG_OUTPUT" ] && [ "$(date +%s)" -lt "$grace_deadline" ]; do
     sleep 1
   done
@@ -257,30 +309,38 @@ while true; do    # Outer loop to handle restarts
   #---------------------------------------------------------
   
   OK_INTERVAL=300  # Wall-clock divider every 5 minutes
+  NOW=$(date +%s)
 
   # --- Compute next wall-clock boundary ---
-  now_epoch=$(date +%s)
-  next_ok=$(( (now_epoch / OK_INTERVAL + 1) * OK_INTERVAL ))
+  NEXT_OK=$(( (NOW / OK_INTERVAL + 1) * OK_INTERVAL ))
 
   LAST_FRAME=0
   STUCK=0
 
   LAST_LINE_HAD_FRAME=0
 
-  log "Active monitoring begins."
+  log "Active monitoring begins (timeout=${HEARTBEAT_TIMEOUT_SECONDS}s)..."
 
   # follow lines, handle rotation, force line buffering
   stdbuf -oL tail -F "$FFMPEG_LOG_OUTPUT" \
     | tr '\r' '\n' \
     | while IFS= read -r line; do
-#        printf '%s\n' "[ffmpeg log] $line"
-#      done
-#
-#  while true; do
-#      date '+%Y-%m-%d %H:%M:%S' > /run/timestamp.txt
 
-#      FRAME=$(grep -o "frame=[[:space:]]*[0-9]*" $FFMPEG_LOG_OUTPUT | tail -n1 | awk -F= '{print $2}' | tr -d ' ')
+      ###############################################
+      # Process each line from the ffmpeg log output
+      ###############################################
 
+      NOW=$(date +%s)
+
+      # --- Check for timeout looking for frames
+
+      if (( NOW - LAST_FRAME_RECEIVED_TIME > HEARTBEAT_TIMEOUT_SECONDS )); then
+         log "stale: last frame received $(( NOW - LAST_FRAME_RECEIVED_TIME ))s ago"
+        # TODO: handle heartbeat timeout...
+      fi
+
+      # --- Extract frame number from the line (if present)
+      
       FRAME=$(printf '%s' "$line" | sed -n 's/.*frame=[[:space:]]*\([0-9][0-9]*\).*/\1/p')
       # FRAME will be empty if no match
       if [ ! "$FRAME" ]; then
@@ -288,104 +348,67 @@ while true; do    # Outer loop to handle restarts
         LAST_LINE_HAD_FRAME="false"
         continue
       else
-        if [ "$LAST_LINE_HAD_FRAME" = "false" ]; then
-          printf '%s\n' "[ffmpeg log] $line"
+        if [ "$FRAME" -ne "0" ]; then # Frame zero is not very interesting to us
+          if [ "$LAST_LINE_HAD_FRAME" = "false" ]; then
+            printf '%s\n' "[ffmpeg log] $line"
+          fi
+          LAST_LINE_HAD_FRAME="true"
         fi
-        LAST_LINE_HAD_FRAME="true"
-        RUNNING_FRAME_COUNTER=$((RUNNING_FRAME_COUNTER+1))
       fi 
 
-      NOW=$(date +%s)
-      # If we crossed the boundary (or multiple, if stalled), emit dividers
+      LAST_FRAME_RECEIVED_TIME=$NOW
+      RUNNING_FRAME_COUNTER=$((RUNNING_FRAME_COUNTER+1))
 
-      if [ "$NOW" -ge "$next_ok" ]; then
-        echo ""   # Blank line for better visibility - ffmpeg log is very dense
+      ###############################################
+      # Periodic check every OK_INTERVAL seconds
+      ###############################################
 
+      if [ "$NOW" -ge "$NEXT_OK" ]; then
+      
         # --- Emit a divider with timestamp and diagnostics every OK_INTERVAL seconds
 
-        while [ "$NOW" -ge "$next_ok" ]; do
+        while [ "$NOW" -ge "$NEXT_OK" ]; do
           printf '%s\n' "[ffmpeg log] $line"
 
           total="$(get_total_restarts)"
           bitrate_total="$(get_bitrate_restarts)"
           ffmpeg_exits="$(get_ffmpeg_exits)"
-          log "---- $(date -d "@$next_ok" '+%Y-%m-%d %H:%M:%S %Z') ---- Service restarts: ${total}; Bitrate restarts: ${bitrate_total}; FFMPEG exits: ${ffmpeg_exits}; Frame count: ${RUNNING_FRAME_COUNTER}; Current frame: $FRAME"
-          next_ok=$(( next_ok + OK_INTERVAL ))
+          log "---- $(date -d "@$NEXT_OK" '+%Y-%m-%d %H:%M:%S %Z') ---- Service restarts: ${total}; Bitrate restarts: ${bitrate_total}; FFMPEG exits: ${ffmpeg_exits}; Frame stats count: ${RUNNING_FRAME_COUNTER}"
+          NEXT_OK=$(( NEXT_OK + OK_INTERVAL ))
           RUNNING_FRAME_COUNTER=0
         done
 
         # --- Thermal check and bitrate adjustment (activated by FFmpeg restart)
 
-        # Get the active bitrate from the file
-        BITRATE=$(cat $BITRATE_FILE 2>/dev/null || echo $MAX_BITRATE)
-
-        # Read raw CPU temp (millidegrees)
-        TEMP=$(cat /sys/class/thermal/thermal_zone0/temp)
-
-        # Get CPU usage percentage
-        #CPU=$(cpu)
-        #log "CPU usage: ${CPU}%"
-
-        # Shift previous raw readings
-        R3=$R2
-        R2=$R1
-        R1=$TEMP
-
-        # Compute rolling average (millidegrees)
-        AVG_RAW=$(awk -v a="$R1" -v b="$R2" -v c="$R3" '
-            BEGIN {
-                count = 0; sum = 0;
-                if (a != "") { sum += a; count++ }
-                if (b != "") { sum += b; count++ }
-                if (c != "") { sum += c; count++ }
-                if (count > 0) printf "%.0f", sum / count;
-            }')
-
-        # Compute target bitrate from averaged millidegrees
-        target="$(calc_target_bitrate "$AVG_RAW")"
-
-        diff=$(($target - $BITRATE))
-
-        # Convert millidegrees to °C for logs only
-        C_DISPLAY=$(awk -v r="$AVG_RAW" 'BEGIN { printf "%.1f", r / 1000 }')
-
-        if [ "$diff" -gt 200 -o "$diff" -lt -100 ]; then
-            bitrate_total="$(inc_bitrate_restarts)"
-            log "--------------------------------------------------------↓"
-            log "Thermal adjust: ${C_DISPLAY}°C → Bitrate limit ${BITRATE}k → ${target}k"
-            echo "$target" > "$BITRATE_FILE"
-            soft_restart_ffmpeg
-            log "--------------------------------------------------------↑"
-            continue 2
-        else
-            log "Temperature: ${C_DISPLAY}°C, Bitrate limit: ${BITRATE}k"
+        adjust_bitrate_based_on_temperature
+        if [ "$?" -eq 1 ]; then
+          # If we adjusted the bitrate by restarting FFmpeg, restart outer loop.
+          continue 2
         fi
-      fi
 
-      # --- Restart if frame isn't advancing for 6 consecutive checks (30 seconds with 5s sleep)
+        # --- Restart if frame isn't advancing for 6 consecutive checks (30 seconds with 5s sleep)
 
-      # If frame isn't advancing, increment stuck counter; if it advances, reset it
-      if [ -z "$FRAME" ]; then
-          STUCK=$((STUCK+1))
-      else
-        if [ "$FRAME" = "$LAST_FRAME" ]; then
+        # If frame isn't advancing, increment stuck counter; if it advances, reset it
+        if [ -z "$FRAME" ]; then
             STUCK=$((STUCK+1))
         else
-            STUCK=0
+          if [ "$FRAME" = "$LAST_FRAME" ]; then
+              STUCK=$((STUCK+1))
+          else
+              STUCK=0
+          fi
         fi
-      fi
 
-      if [ "$STUCK" -ge 6 ]; then
-          log "--------------------------------------------------------↓"
-          log "FFmpeg frozen on frame $FRAME — restarting..."
-          restart_monitored_service
-          STUCK=0
-          log "--------------------------------------------------------↑"
-          continue 2  # Restart outer loop (which waits for service supervision again)
+        if [ "$STUCK" -ge 6 ]; then
+            log "--------------------------------------------------------↓"
+            log "FFmpeg frozen on frame $FRAME — restarting..."
+            restart_monitored_service
+            STUCK=0
+            log "--------------------------------------------------------↑"
+            continue 2  # Restart outer loop (which waits for service supervision again)
+        fi
       fi
 
       LAST_FRAME=$FRAME
-
-  #    sleep 5
   done
 done

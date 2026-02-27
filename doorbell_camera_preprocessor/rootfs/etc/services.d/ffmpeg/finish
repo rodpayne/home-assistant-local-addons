@@ -3,32 +3,29 @@
 # $1 = exit code of ffmpeg
 exit_code="$1"
 
-FFMPEG_EXITS_FILE="/run/ffmpeg_exits_file"
+FFMPEG_SERVICE_EXITS_FILE="/run/ffmpeg_service_exits_file"
 
-get_ffmpeg_restarts() {
-  if [ -f "$FFMPEG_EXITS_FILE" ]; then
-    cat "$FFMPEG_EXITS_FILE" 2>/dev/null || echo 0
+get_ffmpeg_service_restarts() {
+  if [ -f "$FFMPEG_SERVICE_EXITS_FILE" ]; then
+    cat "$FFMPEG_SERVICE_EXITS_FILE" 2>/dev/null || echo 0
   else
     echo 0
   fi
 }
 
-inc_ffmpeg_exits() {
-  total="$(get_ffmpeg_restarts)"
+inc_ffmpeg_service_restarts() {
+  total="$(get_ffmpeg_service_restarts)"
   total=$((total + 1))
-  echo "$total" > "$FFMPEG_EXITS_FILE"
+  echo "$total" > "$FFMPEG_SERVICE_EXITS_FILE"
   echo "$total"
 }
 
-ffmpeg_exits="$(inc_ffmpeg_exits)"
+ffmpeg_service_restarts="$(inc_ffmpeg_service_restarts)"
 
 echo "--------------------------------------------------------↓"
-echo "[finish] FFmpeg service exited with code exit_code=$exit_code"
-echo "[finish] Total ffmpeg service exits so far: $ffmpeg_exits"
+echo "[finish] FFmpeg service exited with exit_code=$exit_code"
+echo "[finish] Total ffmpeg service terminations so far: $ffmpeg_service_restarts"
 echo "--------------------------------------------------------↑"
-
-#echo "ps aux | grep ffmpeg"
-#ps aux | grep ffmpeg
 
 # Prevent restart storms
 sleep 1

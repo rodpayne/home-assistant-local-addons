@@ -52,6 +52,8 @@ webrtc: no
 paths:
   "${ORIG}":
     source: "${CAMERA_URL}"
+    sourceOnDemand: no
+    rtspTransport: tcp
 
   "${ADJ}": {}
 EOC
@@ -60,13 +62,13 @@ echo "-----------------------------------------------------------↓"
 echo "[init] Generated /etc/mediamtx.yml:"
 REDACTED_URL=$(echo "$CAMERA_URL" | sed -E 's#(rtsp://[^:]+):[^@]+@#\1:*REDACTED*@#')
 sed "s|$CAMERA_URL|$REDACTED_URL|g" /etc/mediamtx.yml
-#cat /etc/mediamtx.yml
 echo "-----------------------------------------------------------↑"
 
 BITRATE_FILE="/run/ffmpeg-bitrate"                # current bitrate → ffmpeg
 BITRATE_RESTART_FILE="/run/bitrate_restart_file"  # ffmpeg restarts count due to bitrate change
 FFMPEG_LOG_OUTPUT="/run/ffmpeg.log"               # ffmpeg log output → watchdog
-FFMPEG_EXITS_FILE="/run/ffmpeg_exits_file"        # ffmpeg exit count
+FFMPEG_EXITS_FILE="/run/ffmpeg_exits_file"        # ffmpeg "soft" restart count
+FFMPEG_SERVICE_EXITS_FILE="/run/ffmpeg_service_exits_file" # ffmpeg "hard" restart count
 RESTART_TOTAL_FILE="/run/restart_total_file"      # ffmpeg total restarts count
 SERVICE_DIR="/run/service/ffmpeg"                 # ffmpeg s6 created service directory
 TIMEOUT_FILE="/run/heartbeat_timeout"
@@ -82,6 +84,7 @@ echo "$MAX_BITRATE" > "$BITRATE_FILE"
 # Initialize restart and exit counting files
 echo "0" > "$BITRATE_RESTART_FILE"
 echo "0" > "$FFMPEG_EXITS_FILE"
+echo "0" > "$FFMPEG_SERVICE_EXITS_FILE"
 echo "0" > "$RESTART_TOTAL_FILE"
 
 # Set initial heartbeat timeout to 120 seconds
