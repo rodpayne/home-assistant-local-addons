@@ -3,17 +3,10 @@ set -e
 
 echo "==========================================================="
 echo "Doorbell Camera Preprocessor starting (version ${ADDON_VERSION})"
+
 echo "-----------------------------------------------------------↓"
-echo "[init] MediaMTX Version:"
-mediamtx --version 2>/dev/null || echo "mediamtx version not available"
 
 CONFIG_PATH=/data/options.json
-
-TIMESTAMP_FILE="/run/timestamp.txt"
-echo 'Starting...' > "$TIMESTAMP_FILE" # Ensure timestamp file exists at startup
-
-echo "-----------------------------------------------------------↑"
-echo "[init] Generating MediaMTX configuration..."
 
 if [ ! -f "$CONFIG_PATH" ]; then
   echo "[init] ERROR: $CONFIG_PATH not found"
@@ -33,6 +26,35 @@ if [ -z "$CAMERA_URL" ] || [ "$CAMERA_URL" = "null" ]; then
   echo "[init] ERROR: camera_url is missing in options."
   exit 1
 fi
+
+echo "[init] Add-on configuration (redacted):"
+
+# redact password in CAMERA_URL
+REDACTED_URL=$(printf '%s' "$CAMERA_URL" | sed -E 's#(rtsp://[^:]+):[^@]+@#\1:*REDACTED*@#')
+
+escape_for_sed() { printf '%s' "$1" | sed -e 's/[\/&|]/\\&/g'; }
+
+esc_cam=$(escape_for_sed "$CAMERA_URL")
+esc_red=$(escape_for_sed "$REDACTED_URL")
+
+jq -r '
+  paths(scalars) as $p
+  | ($p | map(if type == "number" then "[" + (tostring) + "]" else "." + . end) | join("") | ltrimstr(".")) as $key
+  | "\($key)=\(getpath($p) | @json)"
+' "$CONFIG_PATH" | sort | sed "s|$esc_cam|$esc_red|g"
+
+echo "-----------------------------------------------------------↑"
+
+echo "[init] Generating MediaMTX configuration..."
+
+echo "-----------------------------------------------------------↓"
+echo "[init] MediaMTX Version:"
+mediamtx --version 2>/dev/null || echo "mediamtx version not available"
+
+TIMESTAMP_FILE="/run/timestamp.txt"
+echo 'Starting...' > "$TIMESTAMP_FILE" # Ensure timestamp file exists at startup
+
+echo "-----------------------------------------------------------↑"
 
 cat <<EOC >/etc/mediamtx.yml
 logLevel: info
@@ -69,7 +91,7 @@ BITRATE_RESTART_FILE="/run/bitrate_restart_file"  # ffmpeg restarts count due to
 FFMPEG_LOG_OUTPUT="/run/ffmpeg.log"               # ffmpeg log output → watchdog
 FFMPEG_EXITS_FILE="/run/ffmpeg_exits_file"        # ffmpeg "soft" restart count
 FFMPEG_SERVICE_EXITS_FILE="/run/ffmpeg_service_exits_file" # ffmpeg "hard" restart count
-RESTART_TOTAL_FILE="/run/restart_total_file"      # ffmpeg total restarts count
+REQUESTED_RESTART_FILE="/run/requested_restart_file"      # ffmpeg total restarts count
 SERVICE_DIR="/run/service/ffmpeg"                 # ffmpeg s6 created service directory
 TIMEOUT_FILE="/run/heartbeat_timeout"
 TIMESTAMP_FILE="/run/timestamp.txt"               # timestamp for ffmpeg overlay filter
@@ -85,7 +107,7 @@ echo "$MAX_BITRATE" > "$BITRATE_FILE"
 echo "0" > "$BITRATE_RESTART_FILE"
 echo "0" > "$FFMPEG_EXITS_FILE"
 echo "0" > "$FFMPEG_SERVICE_EXITS_FILE"
-echo "0" > "$RESTART_TOTAL_FILE"
+echo "0" > "$REQUESTED_RESTART_FILE"
 
 # Set initial heartbeat timeout to 120 seconds
 echo 120 > "$TIMEOUT_FILE"

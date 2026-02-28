@@ -11,12 +11,11 @@ TIMESTAMP_FILE="/run/timestamp.txt"
 API_PORT="${API_PORT:-9997}"
 CONFIG_PATH=/data/options.json
 
-#CAMERA_URL=$(jq -r '.camera.camera_url' "$CONFIG_PATH")
+ADJ=$(jq -r '.camera.adjusted_path' "$CONFIG_PATH")
 ORIG=$(jq -r '.camera.original_path // "original"' "$CONFIG_PATH")
 RTSP_PORT=$(jq -r '.camera.rtsp_port' "$CONFIG_PATH")
-CAMERA_URL="rtsp://172.19.54.77:$RTSP_PORT/$ORIG"
 
-ADJ=$(jq -r '.camera.adjusted_path' "$CONFIG_PATH")
+INPUT_CAMERA_URL="rtsp://172.19.54.77:$RTSP_PORT/$ORIG"
 
 CROP_W=$(jq -r '.crop.crop_width' "$CONFIG_PATH")
 CROP_H=$(jq -r '.crop.crop_height' "$CONFIG_PATH")
@@ -35,20 +34,23 @@ RECONNECT_FEATURES=$(jq -r '.ffmpeg.ffmpeg_has_reconnect_features' "$CONFIG_PATH
 
 USE_VENDORED_FFMPEG=$(jq -r '.ffmpeg.use_vendored_ffmpeg_if_available // false' "$CONFIG_PATH")
 
+################################################
+## Wait for MediaMTX API
+################################################
+#
+#echo "[ffmpeg run] Waiting for MediaMTX API..."
+#until curl -fsS "http://127.0.0.1:${API_PORT}/v3/info" >/dev/null 2>&1; do
+#  echo "[ffmpeg run] MediaMTX API not ready, retrying..."
+#  sleep 0.5
+#done
+#echo "[ffmpeg run] MediaMTX is ready."
+
 ###############################################
-# Wait for MediaMTX API
+# Generate FFmpeg configuration
 ###############################################
 
-echo "[ffmpeg run] Waiting for MediaMTX API..."
-until curl -fsS "http://127.0.0.1:${API_PORT}/v3/info" >/dev/null 2>&1; do
-  echo "[ffmpeg run] MediaMTX API not ready, retrying..."
-  sleep 0.5
-done
-echo "[ffmpeg run] MediaMTX is ready."
-
-echo "-----------------------------------------------------------"
-
-echo "[ffmpeg run] use_vendored_ffmpeg_if_available=$USE_VENDORED_FFMPEG"
+echo "--------------------------------------------------------↓"
+echo "[ffmpeg run] Generating FFmpeg configuration..."
 
 FFMPEG_PATH=$(which ffmpeg)
 if  [ "$FFMPEG_PATH" = "/usr/local/bin/ffmpeg" ]; then
@@ -65,6 +67,8 @@ else
   USE_VENDORED_FFMPEG=false
 fi
 
+GOP=$(jq -r '.ffmpeg.expected_actual_fps // 10' "$CONFIG_PATH")
+
 sleep 1
 
 # TODO: This following extreme wait is here to bypass a problem in the initial startup.
@@ -74,9 +78,23 @@ sleep 1
 #echo "[ffmpeg run] FFmpeg Version info for $FFMPEG_PATH:"
 #$FFMPEG_PATH -version | head -n 2
 
-echo "-----------------------------------------------------------"
+###############################################
+# Build an array of optional input options
+###############################################
 
-echo "[ffmpeg run] Generating FFmpeg configuration..."
+RECONNECT_OPTS=()
+if [ "${RECONNECT_FEATURES}" = "true" ]; then
+  echo "[ffmpeg run] FFmpeg reconnect features enabled"
+  RECONNECT_OPTS=(
+    -reconnect 1
+    -reconnect_streamed 1
+    -reconnect_delay_max 5
+    -reorder_queue_size 0
+    -max_delay 500000
+  )
+else
+  echo "[ffmpeg run] FFmpeg reconnect features NOT enabled"
+fi
 
 ###############################################
 # Build filter chain with optional components
@@ -100,7 +118,6 @@ if [ "$TIMESTAMP_ENABLE" = "true" ]; then
   FILTERS="${FILTERS}:x=w-tw-40:y=h-th-30"
 fi
 
-echo "--------------------------------------------------------↓"
 echo "[ffmpeg run] Filter chain: $FILTERS"
 echo "--------------------------------------------------------↑"
 
@@ -127,9 +144,9 @@ echo "[ffmpeg run] MediaMTX is ready."
 ###############################################
 
 echo "--------------------------------------------------------↓"
-echo "[ffmpeg run] Checking camera $CAMERA_URL..."
+echo "[ffmpeg run] Checking camera $INPUT_CAMERA_URL..."
 until ffprobe -rtsp_transport tcp -rw_timeout 5000000 \
-  -v error -i "$CAMERA_URL" >/dev/null 2>&1; do
+  -v error -i "$INPUT_CAMERA_URL" >/dev/null 2>&1; do
   echo "[ffmpeg run] Camera unreachable, retrying..."
   sleep 1
 done
@@ -153,21 +170,6 @@ inc_ffmpeg_exits() {
   echo "$total"
 }
 
-# build an array of optional input options
-RECONNECT_OPTS=()
-if [ "${RECONNECT_FEATURES}" = "true" ]; then
-  echo "[ffmpeg run] FFmpeg reconnect features enabled"
-  RECONNECT_OPTS=(
-    -reconnect 1
-    -reconnect_streamed 1
-    -reconnect_delay_max 5
-    -reorder_queue_size 0
-    -max_delay 500000
-  )
-else
-  echo "[ffmpeg run] FFmpeg reconnect features NOT enabled"
-fi
-
 ###############################################
 # Supervised FFmpeg loop
 ###############################################
@@ -184,12 +186,11 @@ while true; do
 
     now=$(date '+%Y/%m/%d %H:%M:%S')
 
-#    echo "[ffmpeg run] ---- $now ---- Starting encoder at ${BITRATE}k bitrate..."
     echo "[ffmpeg run] ---- $now ---- Starting encoder loop at ${BITRATE}k bitrate..."
 
 # version from 2026.01.17, before the ffmpeg reconnect features were added:
 #$FFMPEG_PATH -hide_banner -rtsp_transport tcp \
-#    -i "$CAMERA_URL" \
+#    -i "$INPUT_CAMERA_URL" \
 #      -an \
 #      -threads 2 \
 #      -vf "$FILTERS" \
@@ -203,15 +204,11 @@ while true; do
 #      -f mpegts "srt://127.0.0.1:8890?mode=caller&streamid=publish:$ADJ" \
 #    &
 
-# rtsp://172.19.54.77:8854/front_doorbell_original
-# -i "$CAMERA_URL"
-
-GOP=8
 $FFMPEG_PATH -hide_banner -rtsp_transport tcp \
       -fflags +genpts+discardcorrupt \
       -use_wallclock_as_timestamps 1 \
       -err_detect ignore_err \
-      -i "rtsp://172.19.54.77:8854/front_doorbell_original" \
+      -i "$INPUT_CAMERA_URL" \
       -an \
       -threads 2 \
       -vf "$FILTERS" \

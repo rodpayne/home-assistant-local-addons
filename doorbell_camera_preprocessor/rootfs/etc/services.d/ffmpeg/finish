@@ -3,9 +3,9 @@
 # $1 = exit code of ffmpeg
 exit_code="$1"
 
-FFMPEG_SERVICE_EXITS_FILE="/run/ffmpeg_service_exits_file"
+FFMPEG_SERVICE_EXITS_FILE="/run/ffmpeg_service_exits_file" # ffmpeg service exit count file
 
-get_ffmpeg_service_restarts() {
+get_ffmpeg_service_exits() {
   if [ -f "$FFMPEG_SERVICE_EXITS_FILE" ]; then
     cat "$FFMPEG_SERVICE_EXITS_FILE" 2>/dev/null || echo 0
   else
@@ -13,18 +13,18 @@ get_ffmpeg_service_restarts() {
   fi
 }
 
-inc_ffmpeg_service_restarts() {
-  total="$(get_ffmpeg_service_restarts)"
-  total=$((total + 1))
-  echo "$total" > "$FFMPEG_SERVICE_EXITS_FILE"
-  echo "$total"
+inc_ffmpeg_service_exits() {
+  current="$(get_ffmpeg_service_exits)"
+  current=$((current + 1))
+  echo "$current" > "$FFMPEG_SERVICE_EXITS_FILE"
+  echo "$current"
 }
 
-ffmpeg_service_restarts="$(inc_ffmpeg_service_restarts)"
+ffmpeg_service_exits="$(inc_ffmpeg_service_exits)"
 
 echo "--------------------------------------------------------↓"
 echo "[finish] FFmpeg service exited with exit_code=$exit_code"
-echo "[finish] Total ffmpeg service terminations so far: $ffmpeg_service_restarts"
+echo "[finish] Total ffmpeg service terminations so far: $ffmpeg_service_exits"
 echo "--------------------------------------------------------↑"
 
 # Prevent restart storms

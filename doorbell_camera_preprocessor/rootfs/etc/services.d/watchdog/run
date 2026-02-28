@@ -3,15 +3,19 @@
 # File: watchdog/run
 #   Periodically check to see if the ffmpeg stream is advancing (by checking the frame number in the log).
 
+CONFIG_PATH=/data/options.json
+
 FFMPEG_LOG_OUTPUT="/run/ffmpeg.log"
 FFMPEG_EXITS_FILE="/run/ffmpeg_exits_file"
 FFMPEG_SERVICE_EXITS_FILE="/run/ffmpeg_service_exits_file"
 BITRATE_FILE="/run/ffmpeg-bitrate"
-BITRATE_RESTART_FILE="/run/bitrate_restart_file"
-RESTART_TOTAL_FILE="/run/restart_total_file"
+BITRATE_RESTART_FILE="/run/bitrate_restart_file"      # Requested ffmpeg command restart count ("soft")
+REQUESTED_RESTART_FILE="/run/requested_restart_file"  # Requested ffmpeg service restart count ("hard")
 SERVICE_DIR="/run/service/ffmpeg"
 HEARTBEAT_TIMEOUT_FILE="/run/heartbeat_timeout"
 TIMESTAMP_FILE="/run/timestamp.txt"
+
+ADJUST_BASED_ON_TEMP=$(jq -r '.ffmpeg.ffmpeg_adjust_bitrate_based_on_temp // false' "$CONFIG_PATH")
 
 # Get heartbeat timeout seconds from initialization (defaults to 120 if missing)
 HEARTBEAT_TIMEOUT_SECONDS="$(cat "$HEARTBEAT_TIMEOUT_FILE" 2>/dev/null || echo 120)"
@@ -44,9 +48,9 @@ inc_bitrate_restarts() {
   echo "$total"
 }
 
-get_total_restarts() {
-  if [ -f "$RESTART_TOTAL_FILE" ]; then
-    cat "$RESTART_TOTAL_FILE" 2>/dev/null || echo 0
+get_requested_restarts() {
+  if [ -f "$REQUESTED_RESTART_FILE" ]; then
+    cat "$REQUESTED_RESTART_FILE" 2>/dev/null || echo 0
   else
     echo 0
   fi
@@ -60,11 +64,11 @@ get_ffmpeg_exits() {
   fi
 }
 
-inc_total_restarts() {
-  total="$(get_total_restarts)"
-  total=$((total + 1))
-  echo "$total" > "$RESTART_TOTAL_FILE"
-  echo "$total"
+inc_requested_restarts() {
+  current="$(get_requested_restarts)"
+  current=$((current + 1))
+  echo "$current" > "$REQUESTED_RESTART_FILE"
+  echo "$current"
 }
 
 # Find ffmpeg PIDs (may be more than one in weird states)
@@ -100,7 +104,7 @@ ffmpeg_in_d_state() {
 }
 
 restart_monitored_service() {
-  total="$(inc_total_restarts)"
+  total="$(inc_requested_restarts)"
   log "Restarting ${SERVICE_DIR}... (total_restarts=${total})"
 
   kill_ffmpeg_group
@@ -129,9 +133,11 @@ restart_monitored_service() {
 ###############################################
 # background loop for timestamp on video
 ###############################################
+
 (
   while true; do
-    date '+%Y-%m-%d %H:%M:%S' > "$TIMESTAMP_FILE"
+    #date '+%Y-%m-%d %H:%M:%S' > "$TIMESTAMP_FILE"
+    date '+%Y-%m-%d %H:%M:%S' > "${TIMESTAMP_FILE}.tmp" && mv -f "${TIMESTAMP_FILE}.tmp" "${TIMESTAMP_FILE}"
     sleep 0.5
     # Align to the middle of the next second to minimize jitter
     now=$(date +%s.%N)
@@ -221,10 +227,12 @@ calc_target_bitrate() {
 
 # --- Provide starting bitrate for this run of the service
 
-# Read raw CPU temp (millidegrees)
-temp=$(cat /sys/class/thermal/thermal_zone0/temp)
-# Compute target bitrate from averaged temp millidegrees
-BITRATE="$(calc_target_bitrate "$temp")"
+if [ "$ADJUST_BASED_ON_TEMP" = "true" ]; then
+  temp=$(cat /sys/class/thermal/thermal_zone0/temp)
+  BITRATE="$(calc_target_bitrate "$temp")"
+else
+  BITRATE="$MAX_BITRATE"
+fi
 echo "$BITRATE" > "$BITRATE_FILE"
 
 # This is a best-effort attempt to reduce bitrate if we detect high temperature
@@ -263,7 +271,7 @@ adjust_bitrate_based_on_temperature() {
         C_DISPLAY=$(awk -v r="$avg_raw_temp" 'BEGIN { printf "%.1f", r / 1000 }')
 
         # Make it easier to reduce the bitrate than to increase (to reduce bounce)
-        if (( diff > 250 || diff < -100 || ( diff > 0 && target == MAX_BITRATE ))); then
+        if (( diff > 300 || diff < -100 || ( diff > 0 && target == MAX_BITRATE ))); then
             bitrate_total="$(inc_bitrate_restarts)"
             log "--------------------------------------------------------↓"
             log "Thermal adjust: ${C_DISPLAY}°C → Bitrate limit ${BITRATE}k → ${target}k (${diff}k)"
@@ -281,7 +289,6 @@ log "Starting check for $SERVICE_DIR with FFMPEG_LOG_OUTPUT file $FFMPEG_LOG_OUT
 
 NOW=$(date +%s)
 LAST_FRAME_RECEIVED_TIME=$NOW
-RUNNING_FRAME_COUNTER=0
 
 while true; do    # Outer loop to handle restarts
 
@@ -357,7 +364,6 @@ while true; do    # Outer loop to handle restarts
       fi 
 
       LAST_FRAME_RECEIVED_TIME=$NOW
-      RUNNING_FRAME_COUNTER=$((RUNNING_FRAME_COUNTER+1))
 
       ###############################################
       # Periodic check every OK_INTERVAL seconds
@@ -365,25 +371,28 @@ while true; do    # Outer loop to handle restarts
 
       if [ "$NOW" -ge "$NEXT_OK" ]; then
       
+        #printf '%s\n' "[ffmpeg log] $line"
+
         # --- Emit a divider with timestamp and diagnostics every OK_INTERVAL seconds
 
-        while [ "$NOW" -ge "$NEXT_OK" ]; do
-          printf '%s\n' "[ffmpeg log] $line"
+        log "--------------------------------------------------------↓"
+        requested_total="$(get_requested_restarts)"
+        bitrate_total="$(get_bitrate_restarts)"
+        ffmpeg_exits="$(get_ffmpeg_exits)"
+        log "---- $(date '+%Y/%m/%d %H:%M:%S') ----"
+        log "Service restarts: ${requested_total}; Bitrate restarts: ${bitrate_total}; FFMPEG command exits: ${ffmpeg_exits}"
+        log "$(printf '%s\n' "$line")"
+        NEXT_OK=$(( (NOW / OK_INTERVAL + 1) * OK_INTERVAL ))
+        log "--------------------------------------------------------↑"
 
-          total="$(get_total_restarts)"
-          bitrate_total="$(get_bitrate_restarts)"
-          ffmpeg_exits="$(get_ffmpeg_exits)"
-          log "---- $(date -d "@$NEXT_OK" '+%Y-%m-%d %H:%M:%S %Z') ---- Service restarts: ${total}; Bitrate restarts: ${bitrate_total}; FFMPEG exits: ${ffmpeg_exits}; Frame stats count: ${RUNNING_FRAME_COUNTER}"
-          NEXT_OK=$(( NEXT_OK + OK_INTERVAL ))
-          RUNNING_FRAME_COUNTER=0
-        done
+        # --- Thermal check and bitrate adjustment
 
-        # --- Thermal check and bitrate adjustment (activated by FFmpeg restart)
-
-        adjust_bitrate_based_on_temperature
-        if [ "$?" -eq 1 ]; then
-          # If we adjusted the bitrate by restarting FFmpeg, restart outer loop.
-          continue 2
+        if [ "$ADJUST_BASED_ON_TEMP" = "true" ]; then
+          adjust_bitrate_based_on_temperature
+          if [ "$?" -eq 1 ]; then
+            # If we adjusted the bitrate by restarting FFmpeg, restart outer loop.
+            continue 2
+          fi
         fi
 
         # --- Restart if frame isn't advancing for 6 consecutive checks (30 seconds with 5s sleep)

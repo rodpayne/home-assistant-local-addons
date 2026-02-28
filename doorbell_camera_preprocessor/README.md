@@ -2,13 +2,14 @@
 
 A Home Assistant add-on that ingests an RTSP camera stream, applies optional lens correction, cropping, and timestamp overlays using `FFmpeg` and republishes the processed stream for Frigate, go2rtc, and other consumers using `Mediamtx`.
 
-This add-on is designed for reliability in real-world camera environments where RTSP feeds may freeze, stall, or drop frames. FFmpeg is supervised and automatically restarted when it becomes unresponsive.
+This add-on is designed for reliability in real-world camera environments where RTSP feeds may freeze, stall, or drop frames. 
+FFmpeg is supervised and automatically restarted when it becomes unresponsive.
 
 ## Overview
 
 This add-on is designed for users who want:
 
-- RTSP camera ingestion
+- RTSP camera ingestion, potentially over an unreliable wifi connection
 - A resilient, supervised FFmpeg pipeline providing:
   - Cropping and scaling to provide proper aspect ratio
   - Optional lens correction to remove camera fisheye
@@ -26,11 +27,11 @@ Sample before and after images:
 ## Features
 
 - **S6 supervised services**  
-  - `ffmpeg` — continuously processes the camera stream  
-  - `mediamtx` — serves the processed stream to Home Assistant, Frigate, etc.
+  - `ffmpeg` — continuously processes the camera stream to apply the filters 
+  - `mediamtx` — proxies the stream from the camera and the processed stream to Home Assistant, Frigate, etc.
   - `watchdog` - periodically checks to ensure that `ffmpeg` is producing output  
 - **Automatic restart on failure**  
-  - standards-compliant s6-overlay v2 ensures both services are independently supervised  
+  - standards-compliant s6-overlay v2 ensures all services are independently supervised  
 - **Config generation at startup from Add-on Configuration**  
   - `/etc/cont-init.d/00-generate-config` writes MediaMTX config dynamically 
   - `/etc/services.d/ffmpeg/run` builds FFmpeg filter chain dynamically
@@ -56,9 +57,14 @@ All configuration is done through the Add‑on UI. The following fields are avai
 
 | Option                    | Description                          |
 |---------------------------|--------------------------------------|
+| `use_vendored_ffmpeg_if_available` | Toggle use of vendored FFmpeg on/off |
 | `ffmpeg_has_hardware_access` | Toggle to indicate that V4L2‑M2M hardware accelleration is available in FFmpeg and should be used. This remains a TODO future development because, in my case, this add-on is on the same hardware as Frigate. |
 | `ffmpeg_has_reconnect_features` | Toggle to indicate that the installed FFmpeg binary supports reconnect and it should be used. |
+| `ffmpeg_adjust_bitrate_based_on_temp` | Toggle dynamically adjusted bitrate on/off |
+| `ffmpeg_maximum_bitrate` | Set the starting maximum bitrate target |
+| `expected_actual_fps` | Set the expected FPS that will be processed, in order to set parameters like GOP (Group of Pictures) size (keyframe interval) |
 
+Reconnect features:
 ```
     -reconnect 1
     -reconnect_streamed 1
@@ -140,6 +146,7 @@ Check the Add-on Log for errors and restarts.
 - `2026/02/26 14:50:55 WAR [RTSP] [session 270f9d7a] reader is too slow, discarding 206 frames`
   - Probably indicates that FFmpeg is receiving frames faster that it can handle.
   - Doesn't seem to hurt anything, but I set my camera to 10 or 12 Hz and the message goes away.
+  - Sometimes it happens repeatedly and then goes away after an Add-on Restart. (This might be something that the watchdog service could monitor.)
 
 ### Restarts ###
 - `[ffmpeg log] [ffmpeg run] Encoder exited with code 135 — restarting in 1 second(s)...`
@@ -220,7 +227,7 @@ FFmpeg is wrapped in a supervision loop:
   - the MediaMTX API to become ready
   - the MediaMTX camera stream to become reachable
 - FFmpeg is launched with the configured filter chain.
-- If FFmpeg exits for any reason, it is restarted automatically.
+- If FFmpeg exits for any reason, it is restarted automatically, either in the script for "soft" restarts, or in the s6 supervision for "hard" resets.
 
 Example filterchain:
 

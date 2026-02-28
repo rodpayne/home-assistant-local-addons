@@ -16,11 +16,11 @@ build:
     aarch64: ghcr.io/home-assistant/aarch64-base:3.19
   args:
     BUILD_FROM: ghcr.io/home-assistant/aarch64-base:3.19
-    BUILD_VERSION: "2026.02.26"
+    BUILD_VERSION: "2026.02.27"
     USE_VENDOR: "true"   # Set to "true" to use vendored ffmpeg if present
     #                    # Set to "false" to ignore and use HA base ffmpeg
 
-version: "2026.02.26"
+version: "2026.02.27"
 startup: services
 init: false
 boot: auto
@@ -41,20 +41,22 @@ options:
     use_vendored_ffmpeg_if_available: true
     ffmpeg_has_hardware_access: false
     ffmpeg_has_reconnect_features: false
+    ffmpeg_adjust_bitrate_based_on_temp: false
     ffmpeg_maximum_bitrate: 8000
+    expected_actual_fps: 10
   crop:
     crop_width: 2560
     crop_height: 1440
     crop_x: 0
     crop_y_expr: "ih-1440"
   lens_correction:
-    enable_lens_correction: false
+    enable_lens_correction: true
     lens_cx: 0.5
     lens_cy: 0.5
     lens_k1: -0.36
     lens_k2: 0.058
   timestamp:
-    enable_timestamp: true
+    enable_timestamp: false
 
 schema:
   camera:
@@ -66,7 +68,9 @@ schema:
     use_vendored_ffmpeg_if_available: bool
     ffmpeg_has_hardware_access: bool
     ffmpeg_has_reconnect_features: bool
+    ffmpeg_adjust_bitrate_based_on_temp: bool
     ffmpeg_maximum_bitrate: int
+    expected_actual_fps: int
   crop:
     crop_width: int
     crop_height: int
