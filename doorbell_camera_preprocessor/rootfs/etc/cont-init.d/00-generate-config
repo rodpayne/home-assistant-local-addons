@@ -19,7 +19,7 @@ CAMERA_URL=$(jq -r '.camera.camera_url' "$CONFIG_PATH")
 ORIG=$(jq -r '.camera.original_path // "original"' "$CONFIG_PATH")
 ADJ=$(jq -r '.camera.adjusted_path // "adjusted"' "$CONFIG_PATH")
 RTSP_PORT=$(jq -r '.camera.rtsp_port // 8554' "$CONFIG_PATH")
-MAX_BITRATE=$(jq -r '.ffmpeg.ffmpeg_maximum_bitrate // 8000' "$CONFIG_PATH")
+MAX_BITRATE=$(jq -r '.FFmpeg.FFmpeg_maximum_bitrate // 8000' "$CONFIG_PATH")
 
 # Don't let a missing camera URL cause MediaMTX to fail silently
 if [ -z "$CAMERA_URL" ] || [ "$CAMERA_URL" = "null" ]; then
@@ -27,13 +27,12 @@ if [ -z "$CAMERA_URL" ] || [ "$CAMERA_URL" = "null" ]; then
   exit 1
 fi
 
-echo "[init] Add-on configuration (redacted):"
+echo "[init] Add-on configuration:"
 
 # redact password in CAMERA_URL
 REDACTED_URL=$(printf '%s' "$CAMERA_URL" | sed -E 's#(rtsp://[^:]+):[^@]+@#\1:*REDACTED*@#')
 
 escape_for_sed() { printf '%s' "$1" | sed -e 's/[\/&|]/\\&/g'; }
-
 esc_cam=$(escape_for_sed "$CAMERA_URL")
 esc_red=$(escape_for_sed "$REDACTED_URL")
 
@@ -86,15 +85,15 @@ REDACTED_URL=$(echo "$CAMERA_URL" | sed -E 's#(rtsp://[^:]+):[^@]+@#\1:*REDACTED
 sed "s|$CAMERA_URL|$REDACTED_URL|g" /etc/mediamtx.yml
 echo "-----------------------------------------------------------↑"
 
-BITRATE_FILE="/run/ffmpeg-bitrate"                # current bitrate → ffmpeg
-BITRATE_RESTART_FILE="/run/bitrate_restart_file"  # ffmpeg restarts count due to bitrate change
-FFMPEG_LOG_OUTPUT="/run/ffmpeg.log"               # ffmpeg log output → watchdog
-FFMPEG_EXITS_FILE="/run/ffmpeg_exits_file"        # ffmpeg "soft" restart count
-FFMPEG_SERVICE_EXITS_FILE="/run/ffmpeg_service_exits_file" # ffmpeg "hard" restart count
-REQUESTED_RESTART_FILE="/run/requested_restart_file"      # ffmpeg total restarts count
-SERVICE_DIR="/run/service/ffmpeg"                 # ffmpeg s6 created service directory
+BITRATE_FILE="/run/ffmpeg-bitrate"                # current bitrate → FFmpeg
+BITRATE_RESTART_FILE="/run/bitrate_restart_file"  # FFmpeg restarts count due to bitrate change
+FFMPEG_LOG_OUTPUT="/run/ffmpeg.log"               # FFmpeg log output → watchdog
+FFMPEG_EXITS_FILE="/run/ffmpeg_exits_file"        # FFmpeg "soft" restart count
+FFMPEG_SERVICE_EXITS_FILE="/run/ffmpeg_service_exits_file" # FFmpeg "hard" restart count
+REQUESTED_RESTART_FILE="/run/requested_restart_file"      # FFmpeg total restarts count
+SERVICE_DIR="/run/service/ffmpeg"                 # FFmpeg s6 created service directory
 TIMEOUT_FILE="/run/heartbeat_timeout"
-TIMESTAMP_FILE="/run/timestamp.txt"               # timestamp for ffmpeg overlay filter
+TIMESTAMP_FILE="/run/timestamp.txt"               # timestamp for FFmpeg overlay filter
 
 # Create necessary directories and files
 mkdir -p "$(dirname "$FFMPEG_LOG_OUTPUT")"

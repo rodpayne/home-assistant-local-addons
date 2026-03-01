@@ -134,23 +134,22 @@ restart_monitored_service() {
 # background loop for timestamp on video
 ###############################################
 
-(
-  while true; do
-    #date '+%Y-%m-%d %H:%M:%S' > "$TIMESTAMP_FILE"
-    date '+%Y-%m-%d %H:%M:%S' > "${TIMESTAMP_FILE}.tmp" && mv -f "${TIMESTAMP_FILE}.tmp" "${TIMESTAMP_FILE}"
-    sleep 0.5
-    # Align to the middle of the next second to minimize jitter
-    now=$(date +%s.%N)
-    target=$(printf "%.3f" "$(echo "$now" | awk '{printf "%f", $1 + (0.5 - ($1 - int($1)))}')")
-    diff=$(echo "$target - $now" | bc -l)
-    # format with 3 decimal places and ensure leading zero
-    printf -v diff '%.3f' "$diff"
-    if awk "BEGIN{exit !($diff>0.005)}"; then
-      sleep "$diff"
-    fi
-  done
-) &
-TIMESTAMP_UPDATER_PID=$!
+#(
+#  while true; do
+#    date '+%Y-%m-%d %H:%M:%S' > "${TIMESTAMP_FILE}.tmp" && mv -f "${TIMESTAMP_FILE}.tmp" "${TIMESTAMP_FILE}"
+#    sleep 0.5
+#    # Align to the middle of the next second to minimize jitter
+#    now=$(date +%s.%N)
+#    target=$(printf "%.3f" "$(echo "$now" | awk '{printf "%f", $1 + (0.5 - ($1 - int($1)))}')")
+#    diff=$(echo "$target - $now" | bc -l)
+#    # format with 3 decimal places and ensure leading zero
+#    printf -v diff '%.3f' "$diff"
+#    if awk "BEGIN{exit !($diff>0.005)}"; then
+#      sleep "$diff"
+#    fi
+#  done
+#) &
+#TIMESTAMP_UPDATER_PID=$!
 
 soft_restart_ffmpeg() {
   log "Soft restart: sending SIGTERM to ffmpeg"
@@ -379,8 +378,9 @@ while true; do    # Outer loop to handle restarts
         requested_total="$(get_requested_restarts)"
         bitrate_total="$(get_bitrate_restarts)"
         ffmpeg_exits="$(get_ffmpeg_exits)"
+        ffmpeg_service_exits="$(ffmcat "$FFMPEG_SERVICE_EXITS_FILE" 2>/dev/null || echo 0)"
         log "---- $(date '+%Y/%m/%d %H:%M:%S') ----"
-        log "Service restarts: ${requested_total}; Bitrate restarts: ${bitrate_total}; FFMPEG command exits: ${ffmpeg_exits}"
+        log "Service restart requests: ${requested_total}; Command restart requests: ${bitrate_total}; Service exits: ${ffmpeg_service_exits}; Command exits: ${ffmpeg_exits}"
         log "$(printf '%s\n' "$line")"
         NEXT_OK=$(( (NOW / OK_INTERVAL + 1) * OK_INTERVAL ))
         log "--------------------------------------------------------↑"

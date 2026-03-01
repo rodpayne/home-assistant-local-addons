@@ -5,6 +5,8 @@ A lightweight Home Assistant add‑on that measures outdoor brightness by sampli
 
 This add‑on is redesigned for **Alpine‑based Home Assistant environments**, avoiding the need for OpenCV or Debian‑based images.
 
+Source Repository: https://github.com/rodpayne/home-assistant-local-addons
+
 ---
 
 ## 🌟 Features

@@ -1,6 +1,6 @@
 # Doorbell Camera Preprocessor Add-on  
 
-A Home Assistant add-on that ingests an RTSP camera stream, applies optional lens correction, cropping, and timestamp overlays using `FFmpeg` and republishes the processed stream for Frigate, go2rtc, and other consumers using `Mediamtx`.
+A Home Assistant add-on that ingests an RTSP camera stream, applies optional lens correction, cropping, and timestamp overlays using `FFmpeg` and republishes the processed stream for Frigate, go2rtc, and other consumers using `MediaMTX`.
 
 This add-on is designed for reliability in real-world camera environments where RTSP feeds may freeze, stall, or drop frames. 
 FFmpeg is supervised and automatically restarted when it becomes unresponsive.
@@ -22,7 +22,9 @@ This add-on is designed for users who want:
 
 Sample before and after images:
 
-![Camera Before and After](docs/camerabeforeandafter.png)
+![Before and After](https://github.com/rodpayne/home-assistant-local-addons/blob/main/doorbell_camera_preprocessor/docs/camerabeforeandafter.png?raw=true)
+
+Source Repository: https://github.com/rodpayne/home-assistant-local-addons
 
 ## Features
 
@@ -91,13 +93,13 @@ apparmor: disable
 
 ### **Lens Correction (Optional)**
 
-| Option                    | Description                          |
-|---------------------------|--------------------------------------|
-| `enable_lens_correction` | Toggle lens correction on/off        |
-| `lens_cx`                | Lens center X (0.0–1.0)              |
-| `lens_cy`                | Lens center Y (0.0–1.0)              |
-| `lens_k1`                | Distortion coefficient                |
-| `lens_k2`                | Distortion coefficient                |
+| Option                   | Description                        |
+|--------------------------|------------------------------------|
+| `enable_lens_correction` | Toggle lens correction on/off      |
+| `lens_cx`                | Focal point X (0.0–1.0)      |
+| `lens_cy`                | Focal point Y (0.0–1.0)      |
+| `lens_k1`                | Distortion primary coefficient     |
+| `lens_k2`                | Distortion higher-order correction |
 
 ---
 
@@ -108,7 +110,7 @@ apparmor: disable
 | `crop_width`   | Width of the crop region                                 |
 | `crop_height`  | Height of the crop region                                |
 | `crop_x`       | X offset                                                 |
-| `crop_y_expr`  | Y offset (supports ffmpeg expressions like `ih-1440`)    |
+| `crop_y_expr`  | Y offset (supports FFmpeg expressions like `ih-1440`)    |
 
 ---
 
@@ -232,7 +234,7 @@ FFmpeg is wrapped in a supervision loop:
 Example filterchain:
 
 ```
-lenscorrection=cx=0.5:cy=0.5:k1=-0.32:k2=0.0,crop=2560:1440:0:ih-1440,scale=1920:-1
+lenscorrection=cx=0.5:cy=0.5:k1=-0.36:k2=0.058,format=yuv420p,crop=2560:1440:0:ih-1440,scale=1920:-1,drawtext=fontfile=/usr/local/share/fonts/RobotoMono\[wght\].ttf:textfile=/run/timestamp.txt:reload=1:fontcolor=white:fontsize=36:box=1:boxcolor=0x00000044:boxborderw=8:x=w-tw-40:y=h-th-30
 ```
 
 Example pipeline:
@@ -306,7 +308,7 @@ This protects against camera firmware bugs and RTSP stalls that do not trigger F
 
 ## Vendored FFmpeg Support
 
-This add-on supports optional, user-provided FFmpeg binaries to provide full FFmpeg capabilities. If present, they are installed into the image during build; if absent, the add-on simply skips them and uses the Home Assistant Alpine image version of FFmpeg (which apparently does not include `drawtext`).
+This add-on supports optional, user-provided FFmpeg binaries to provide full FFmpeg capabilities. If present, they are installed into the image during build; if absent, the add-on simply skips them and uses the Home Assistant Alpine image version of FFmpeg.
 
 <details>
   <summary>Click for More Details</summary>

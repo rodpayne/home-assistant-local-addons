@@ -113,8 +113,9 @@ FILTERS="${FILTERS}crop=${CROP_W}:${CROP_H}:${CROP_X}:${CROP_Y_EXPR},scale=1920:
 # Timestamp overlay (optional)
 if [ "$TIMESTAMP_ENABLE" = "true" ]; then
   FILTERS="${FILTERS},drawtext=fontfile=/usr/local/share/fonts/RobotoMono\[wght\].ttf"
-  FILTERS="${FILTERS}:textfile=$TIMESTAMP_FILE:reload=1"
-  FILTERS="${FILTERS}:fontcolor=white:fontsize=36:box=1:boxcolor=0x00000044:boxborderw=8"
+  #FILTERS="${FILTERS}:textfile=$TIMESTAMP_FILE:reload=1"
+  FILTERS="${FILTERS}:text='%{localtime\\:%F %T}'"
+  FILTERS="${FILTERS}:fontcolor=white:fontsize=34:box=1:boxcolor=0x00000044:boxborderw=8"
   FILTERS="${FILTERS}:x=w-tw-40:y=h-th-30"
 fi
 
@@ -188,7 +189,7 @@ while true; do
 
     echo "[ffmpeg run] ---- $now ---- Starting encoder loop at ${BITRATE}k bitrate..."
 
-# version from 2026.01.17, before the ffmpeg reconnect features were added:
+# version from 2026.01.17, before the FFmpeg reconnect features were added:
 #$FFMPEG_PATH -hide_banner -rtsp_transport tcp \
 #    -i "$INPUT_CAMERA_URL" \
 #      -an \
@@ -226,7 +227,7 @@ $FFMPEG_PATH -hide_banner -rtsp_transport tcp \
     ffpid=$!
     echo "$ffpid" > "$FFMPEG_PIDFILE"
 
-    # Wait until ffmpeg exits (crash or killed)
+    # Wait until FFmpeg exits (crash or killed)
     rc=0
     wait "$ffpid" || rc=$?
     ffpid=

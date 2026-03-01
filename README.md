@@ -1,5 +1,5 @@
 # home-assistant-local-addons
-Repository for Home Assistant Local Add-ons that I am using.
+Repository for Home Assistant Local Add-ons that I am developing and using.
 
 ---
 
