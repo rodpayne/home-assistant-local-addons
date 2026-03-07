@@ -1,13 +1,15 @@
-# Doorbell Camera Preprocessor Add-on  
+# Doorbell Camera Preprocessor App
 
-A Home Assistant add-on that ingests an RTSP camera stream, applies optional lens correction, cropping, and timestamp overlays using `FFmpeg` and republishes the processed stream for Frigate, go2rtc, and other consumers using `MediaMTX`.
+A Home Assistant App that ingests an RTSP camera stream, applies optional lens correction, cropping, and timestamp overlays using `FFmpeg` and republishes the processed stream for Frigate, go2rtc, and other consumers using `MediaMTX`.
 
-This add-on is designed for reliability in real-world camera environments where RTSP feeds may freeze, stall, or drop frames. 
+Apps (formerly called add-ons) are separate apps managed by Home Assistnt OS.
+
+This app is designed for reliability in real-world camera environments where RTSP feeds may freeze, stall, or drop frames. 
 FFmpeg is supervised and automatically restarted when it becomes unresponsive.
 
 ## Overview
 
-This add-on is designed for users who want:
+This app is designed for users who want:
 
 - RTSP camera ingestion, potentially over an unreliable wifi connection
 - A resilient, supervised FFmpeg pipeline providing:
@@ -34,7 +36,7 @@ Source Repository: https://github.com/rodpayne/home-assistant-local-addons
   - `watchdog` - periodically checks to ensure that `ffmpeg` is producing output  
 - **Automatic restart on failure**  
   - standards-compliant s6-overlay v2 ensures all services are independently supervised  
-- **Config generation at startup from Add-on Configuration**  
+- **Config generation at startup from App Configuration**  
   - `/etc/cont-init.d/00-generate-config` writes MediaMTX config dynamically 
   - `/etc/services.d/ffmpeg/run` builds FFmpeg filter chain dynamically
 - **Automatic adjustment of bitrate to reduce load as CPU temperature increases**
@@ -51,7 +53,7 @@ All configuration is done through the Add‑on UI. The following fields are avai
 | `camera_url`    | RTSP URL of the camera’s main stream      |
 | `original_path` | Name of the pass‑through stream           |
 | `adjusted_path` | Name of the processed stream              |
-| `rtsp_port`     | Port MediaMTX listens on (for output) - provided to ovoid a conflict with Frigate or other camera add-on    |
+| `rtsp_port`     | Port MediaMTX listens on (for output) - provided to ovoid a conflict with Frigate or other camera app    |
 
 ---
 
@@ -60,7 +62,7 @@ All configuration is done through the Add‑on UI. The following fields are avai
 | Option                    | Description                          |
 |---------------------------|--------------------------------------|
 | `use_vendored_ffmpeg_if_available` | Toggle use of vendored FFmpeg on/off |
-| `ffmpeg_has_hardware_access` | Toggle to indicate that V4L2‑M2M hardware accelleration is available in FFmpeg and should be used. This remains a TODO future development because, in my case, this add-on is on the same hardware as Frigate. |
+| `ffmpeg_has_hardware_access` | Toggle to indicate that V4L2‑M2M hardware accelleration is available in FFmpeg and should be used. This remains a TODO future development because, in my case, this app is on the same hardware as Frigate. |
 | `ffmpeg_has_reconnect_features` | Toggle to indicate that the installed FFmpeg binary supports reconnect and it should be used. |
 | `ffmpeg_adjust_bitrate_based_on_temp` | Toggle dynamically adjusted bitrate on/off |
 | `ffmpeg_maximum_bitrate` | Set the starting maximum bitrate target |
@@ -125,15 +127,15 @@ apparmor: disable
 ## Manual Local Installation
 
 1. Copy the source `doorbell_camera_preprocessor` folder to the Home Assistant `/addons` folder through Samba or SSH.
-2. Supervisor may need to then be restarted to see the add-on. (`ha supervisor restart` and `ha addons reload |grep -E 'slug|version'` commands)
-3. Install the add-on in **Settings> Add-on> Add-on store**.
-4. Configure your camera URL and processing options in the add-on Configuration tab. 
-5. Start the add-on in the Add-on Info tab.
+2. Supervisor may need to then be restarted to see the app. (`ha supervisor restart` and `ha addons reload |grep -E 'slug|version'` commands)
+3. Install the app in **Settings> Apps> Install app> App store> Local apps**.
+4. Configure your camera URL and processing options in the App Configuration tab. 
+5. Start the app in the App Info tab.
 6. Point Frigate or go2rtc to the MediaMTX output RTSP stream.  
 
 ## Troubleshooting
 
-Check the Add-on Log for errors and restarts.
+Check the App Log for errors and restarts.
 
 ### FFmpeg restarts repeatedly
 - Camera may be dropping packets  
@@ -148,7 +150,7 @@ Check the Add-on Log for errors and restarts.
 - `2026/02/26 14:50:55 WAR [RTSP] [session 270f9d7a] reader is too slow, discarding 206 frames`
   - Probably indicates that FFmpeg is receiving frames faster that it can handle.
   - Doesn't seem to hurt anything, but I set my camera to 10 or 12 Hz and the message goes away.
-  - Sometimes it happens repeatedly and then goes away after an Add-on Restart. (This might be something that the watchdog service could monitor.)
+  - Sometimes it happens repeatedly and then goes away after an App Restart. (This might be something that the watchdog service could monitor.)
 
 ### Restarts ###
 - `[ffmpeg log] [ffmpeg run] Encoder exited with code 135 — restarting in 1 second(s)...`
@@ -158,14 +160,14 @@ Check the Add-on Log for errors and restarts.
 
 ## Development Notes
 
-This add-on was developed on a Reolink Video Doorbell (D340W).
+This app was developed on a Reolink Video Doorbell (D340W).
 Other cameras may need to have different lens correction parameters or FFmpeg configuration options set.
 Some accelleration parameters are also optimized for RPi-5. 
 
 <details>
   <summary>Click for More Details</summary>
 
-This add-on follows Home Assistant’s official add-on conventions:
+This app follows Home Assistant’s official app conventions:
 
 - s6-overlay v2 
 - `cont-init.d` for config generation  
@@ -181,8 +183,8 @@ Contributors should ensure:
 ### Source Tree (what you maintain in GitHub)
 ```
 doorbell_camera_preprocessor/
-├── config.yaml                     # add-on configuration
-├── Dockerfile                      # add-on Dockerfile
+├── config.yaml                     # app configuration
+├── Dockerfile                      # app Dockerfile
 ├── icon.png
 ├── README.md
 ├── opt/
@@ -205,9 +207,9 @@ doorbell_camera_preprocessor/
 
 ### 1. Initialization (cont-init.d/00-generate-config)
 
-At startup, the add-on:
+At startup, the app:
 
-- Reads `/data/options.json` for add-on configuration settings
+- Reads `/data/options.json` for app configuration settings
 - Validates required fields
 - Generates `/etc/mediamtx.yml`
 - Prints version information for debugging
@@ -296,7 +298,7 @@ This protects against camera firmware bugs and RTSP stalls that do not trigger F
 
 ### Notes for Contributors
 
-- The add-on intentionally avoids s6-rc complexity.
+- The app intentionally avoids s6-rc complexity.
 - The legacy services.d model is used for clarity and reliability.
 - FFmpeg supervision is handled by a loop within the `ffmpeg` service (for quick, "soft" restarts) and by the s6 service directory (for "hard" restarts).
 - Many commentaries recommend doing a simple `exec` of FFmpeg at the end of the run script and then depending entirely on the s6 supervision for restarts, but, by sad experience, this has been found to have its own problems.
@@ -308,12 +310,12 @@ This protects against camera firmware bugs and RTSP stalls that do not trigger F
 
 ## Vendored FFmpeg Support
 
-This add-on supports optional, user-provided FFmpeg binaries to provide full FFmpeg capabilities. If present, they are installed into the image during build; if absent, the add-on simply skips them and uses the Home Assistant Alpine image version of FFmpeg.
+This app supports optional, user-provided FFmpeg binaries to provide full FFmpeg capabilities. If present, they are installed into the image during build; if absent, the app simply skips them and uses the Home Assistant Alpine image version of FFmpeg.
 
 <details>
   <summary>Click for More Details</summary>
 
-The add-on may require a vendored FFmpeg built with these essentials:
+The app may require a vendored FFmpeg built with these essentials:
 
 - GPL
 - OpenSSL
@@ -375,7 +377,7 @@ RUN if [ -f /opt/ffmpeg/ffmpeg ]; then \
 - Keeping `opt/ffmpeg` outside `rootfs/` avoids polluting the s6 overlay and keeps contributor expectations clear.
 - The Dockerfile remains the single source of truth for how binaries are installed and validated.
 
-This structure ensures a clean separation between the add-on’s service layout (`rootfs/`) and optional binary payloads (`opt/ffmpeg/`).
+This structure ensures a clean separation between the app’s service layout (`rootfs/`) and optional binary payloads (`opt/ffmpeg/`).
 </details>
 
 ---

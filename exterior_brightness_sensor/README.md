@@ -1,9 +1,11 @@
 
 # Exterior Brightness Sensor
 
-A lightweight Home Assistant add‑on that measures outdoor brightness by sampling a single frame per interval from an RTSP camera stream, analyzing it with `ffmpeg` + `numpy`, and publishing the brightness percentage to MQTT.
+A lightweight Home Assistant app that measures outdoor brightness by sampling a single frame per interval from an RTSP camera stream, analyzing it with `ffmpeg` + `numpy`, and publishing the brightness percentage to MQTT.
 
-This add‑on is redesigned for **Alpine‑based Home Assistant environments**, avoiding the need for OpenCV or Debian‑based images.
+Apps (formerly called add-ons) are separate apps managed by Home Assistnt OS.
+
+This app is redesigned for **Alpine‑based Home Assistant environments**, avoiding the need for OpenCV or Debian‑based images.
 
 Source Repository: https://github.com/rodpayne/home-assistant-local-addons
 
@@ -23,10 +25,10 @@ Source Repository: https://github.com/rodpayne/home-assistant-local-addons
 ## 🧰 Manual Local Installation
 
 1. Copy the source `exterior_brightness_sensor` folder to the Home Assistant `/addons` folder through Samba or SSH.
-2. Supervisor may need to then be restarted to see the add-on. (`ha supervisor restart` and `ha addons reload |grep -E 'slug|version'` commands)
-3. Install the add-on in **Settings> Add-on> Add-on store**.
-4. Configure your camera URL and other options in the add-on Configuration tab. 
-5. Start the add-on in the add-on Info tab.
+2. Supervisor may need to then be restarted to see the app. (`ha supervisor restart` and `ha addons reload |grep -E 'slug|version'` commands)
+3. Install the app in **Settings> Apps> Install app> App store> Local apps**.
+4. Configure your camera URL and other options in the App Configuration tab. 
+5. Start the app in the App Info tab.
 6. The `Exterior Brightness` sensor should then be automatically added to Home Assistant.  
 
 ---
@@ -89,7 +91,7 @@ This section documents the internal architecture, build pipeline, and debugging 
 
 ## 🏗 Architecture Overview
 
-The add‑on performs the following steps:
+The app performs the following steps:
 
 1. Probe the RTSP stream to determine width/height  
 2. Extract a single frame using `FFmpeg`  
@@ -108,7 +110,7 @@ This avoids OpenCV entirely and works reliably on Alpine.
 
 ## 🩺 Watchdog Behavior
 
-The add-on includes a dedicated watchdog service (`brightness-watchdog`) that
+The app includes a dedicated watchdog service (`brightness-watchdog`) that
 monitors application health using a heartbeat mechanism.
 
 ### Heartbeat
@@ -137,7 +139,7 @@ monitors application health using a heartbeat mechanism.
 
 ## 🐋 Multi‑Stage Dockerfile
 
-The add‑on uses a multi‑stage Dockerfile:
+The app uses a multi‑stage Dockerfile:
 
 - **Builder stage:**  
   Builds Python wheels for `numpy`, `ffmpeg-python`, and `paho-mqtt`.
@@ -145,13 +147,13 @@ The add‑on uses a multi‑stage Dockerfile:
 - **Runtime stage:**  
   Installs only `ffmpeg` and the prebuilt wheels for a minimal final image.
 
-This keeps the add‑on small and fast.
+This keeps the app small and fast.
 
 ---
 
 ## Debug Mode (Frame Saving)
 
-When enabled, the add-on saves 
+When enabled, the app saves 
 a png image of the raw RGB frame (with a bounding box for the cropped area)  
 
 into:
