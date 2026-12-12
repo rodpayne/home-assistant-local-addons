@@ -1,9 +1,11 @@
 name: "Exterior Brightness Sensor"
 description: |
-  A lightweight Home Assistant add‑on that measures outdoor brightness
+  A lightweight Home Assistant app that measures outdoor brightness
   by sampling a single frame per interval from an RTSP camera stream
   and publishing the brightness percentage to MQTT
-version: "2026.02.07"
+
+version: "2026.12.11"
+
 slug: "exterior_brightness_sensor"
 init: false
 startup: services
@@ -30,22 +32,28 @@ options:
     port: 1883
     client_id: brightness-python
     username: pi
-    password: mqttPiPass1548
+    password: <secret>
   home_assistant:
     discovery_prefix: homeassistant
   device:
     name: Exterior Brightness
     state_topic: exterior/brightness
     camera_url: rtsp://172.19.54.7:8554/side-gate-cam
-    crop-x: 550
-    crop-y: 20
-
-    crop-width: 800
-    crop-height: 260
-    report_interval_seconds: 60
-    scale_maximum: 240
-    scale_minimum: 20
-    person_count_topic: frigate/side_gate/person
+    crop-x: 600
+    crop-y: 500
+    crop-width: 220
+    crop-height: 110
+    report_interval_seconds: 300
+    scale_maximum: 190
+    scale_minimum: 30
+  backup_device:
+    camera_url: rtsp://172.19.54.77:8854/front_doorbell_adjusted
+    #crop-x: 600
+    #crop-y: 500
+    #crop-width: 220
+    #crop-height: 110
+    scale_maximum: 190
+    scale_minimum: 30
   debug:
     save_frames: False
     path: "/share/exterior_brightness_sensor"
@@ -71,7 +79,14 @@ schema:
     report_interval_seconds: int
     scale_maximum: int
     scale_minimum: int
-    person_count_topic: str
+  backup_device:
+    camera_url: str?
+    crop-x: int?
+    crop-y: int?
+    crop-width: int?
+    crop-height: int?
+    scale_maximum: int?
+    scale_minimum: int?
   debug:
     save_frames: bool
     path: str

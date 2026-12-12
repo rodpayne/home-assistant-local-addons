@@ -1,7 +1,7 @@
 #!/usr/bin/execlineb -P
 with-contenv
 
-# File: brightness-watchdog/run
+# File: addons\exterior_brightness_sensor\rootfs\etc\services.d\brightness\run
 #   Launch the python script that runs the process.
 
 s6-setuidgid root
