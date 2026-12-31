@@ -34,7 +34,7 @@ https://github.com/rodpayne/home-assistant-local-addons
 ## 🧰 Manual Local Installation
 
 1.  Copy the `exterior_brightness_sensor` source folder into Home
-    Assistant's `/addons` folder using Samba or SSH.
+    Assistant's `/local_apps` folder using Samba or SSH.
 
 2.  If needed, restart Supervisor and reload add-ons:
 

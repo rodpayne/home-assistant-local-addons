@@ -1,7 +1,7 @@
 #!/usr/bin/with-contenv sh
 set -eu
 
-# File: addons\exterior_brightness_sensor\rootfs\etc\services.d\watchdog\run
+# File: addonlocal_appss\exterior_brightness_sensor\rootfs\etc\services.d\watchdog\run
 
 VERSION="2026.12.10"
 

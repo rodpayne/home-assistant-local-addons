@@ -126,7 +126,7 @@ apparmor: disable
 
 ## Manual Local Installation
 
-1. Copy the source `doorbell_camera_preprocessor` folder to the Home Assistant `/addons` folder through Samba or SSH.
+1. Copy the source `doorbell_camera_preprocessor` folder to the Home Assistant `/local_apps` folder through Samba or SSH.
 2. Supervisor may need to then be restarted to see the app. (`ha supervisor restart` and `ha addons reload |grep -E 'slug|version'` commands)
 3. Install the app in **Settings> Apps> Install app> App store> Local apps**.
 4. Configure your camera URL and processing options in the App Configuration tab. 
@@ -338,6 +338,9 @@ docker run --rm --platform=linux/arm64 \
   sh -c "cp /usr/bin/ffmpeg /usr/bin/ffprobe /out/"
 ```
 The challenge is in finding a **static** version that has the needed features. The go2rtc version is not static, so it does not work.  A possibility would be https://johnvansickle.com/ffmpeg/, but I have not tried it yet.
+
+If you want an adventure, you may want to try building your own static FFmpeg.
+My work-in-progress attempt is here: [build-rpi5-ffmpeg](https://github.com/rodpayne/home-assistant-local-addons/blob/main/build-rpi5-ffmpeg/README.md)
 
 ### Directory Layout
 

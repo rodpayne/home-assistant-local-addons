@@ -4,7 +4,7 @@ description: |
   by sampling a single frame per interval from an RTSP camera stream
   and publishing the brightness percentage to MQTT
 
-version: "2026.12.11"
+version: "2026.12.12"
 
 slug: "exterior_brightness_sensor"
 init: false
@@ -52,8 +52,8 @@ options:
     #crop-y: 500
     #crop-width: 220
     #crop-height: 110
-    scale_maximum: 190
-    scale_minimum: 30
+    scale_maximum: 140
+    scale_minimum: 80
   debug:
     save_frames: False
     path: "/share/exterior_brightness_sensor"

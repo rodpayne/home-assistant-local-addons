@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-# File: addons\exterior_brightness_sensor\GetBrightnessForHomeAssistant.py
+# File: local_apps\exterior_brightness_sensor\GetBrightnessForHomeAssistant.py
 
 # Read the add-on configuration, sample a camera frame, calculate brightness,
 # publish the result to MQTT, and update the watchdog heartbeat.
@@ -533,6 +533,7 @@ def run():
                 {
                     "name": home_assistant_name,
                     "state_topic": state_topic,
+                    "unique_id": discovery_name,
                     "icon": "mdi:brightness-percent",
                     "unit_of_measurement": "%",
                     "value_template": "{{ value_json.brightness }}",
